@@ -32,6 +32,9 @@ services:
       SWARMY_DATA_DIR: /var/lib/swarmy/data
       SWARMY_STATIC_DIR: /app/public
       SWARMY_BOOTSTRAP: "1"
+      # How long the controller's write lease lasts without a renewal, in ms (default
+      # 60000: a controller that can't renew stops writing at 52 s). DR-041.
+      SWARMY_CONTROLLER_LEASE_TTL_MS: ${SWARMY_CONTROLLER_LEASE_TTL_MS:-}
       CONTROLLER_PUBLIC_URL: ${SWARMY_PUBLIC_URL}
       BETTER_AUTH_URL: ${SWARMY_PUBLIC_URL}
       # https dashboard (public-IP installs default to swarmy.<ip-dashed>.sslip.io):

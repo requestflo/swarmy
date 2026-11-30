@@ -12,6 +12,9 @@ import {
   observe,
   stillHeld,
   takeoverDecision,
+  DEFAULT_LEASE,
+  LEASE_TTL_ENV,
+  leaseTimings,
 } from './lease';
 
 const rec = (over: Partial<ControllerLeaseRecord> = {}): ControllerLeaseRecord => ({
@@ -194,5 +197,35 @@ describe('swarmManagerCount', () => {
     const { swarmManagerCount } = await import('./index');
     expect(swarmManagerCount([])).toBeNull();
     expect(swarmManagerCount([[{ swarmNodeId: 'a', role: 'manager' }, { swarmNodeId: 'w', role: 'worker' }], [{ swarmNodeId: 'a', role: 'manager' }]])).toBe(1);
+  });
+});
+
+describe('the lease TTL setting (DR-041, BR-100)', () => {
+  it('defaults to a 60 s lease that fences at 52 s', () => {
+    const { timings, warning } = leaseTimings({});
+    expect(timings).toEqual(DEFAULT_LEASE);
+    expect(warning).toBeUndefined();
+    expect(fenceDeadline(0, timings.ttlMs, timings.marginMs)).toBe(52_000);
+  });
+
+  it('scales the renew interval and the fence margin with the TTL', () => {
+    const { timings } = leaseTimings({ [LEASE_TTL_ENV]: '120000' });
+    expect(timings).toEqual({ ttlMs: 120_000, renewEveryMs: 20_000, retryMs: 2_000, marginMs: 16_000 });
+    expect(fenceDeadline(0, timings.ttlMs, timings.marginMs)).toBe(104_000);
+  });
+
+  it('falls back to the default, with a warning, outside 30 s to 10 min or when not a whole number', () => {
+    for (const raw of ['29999', '600001', 'soon', '45000.5']) {
+      const { timings, warning } = leaseTimings({ [LEASE_TTL_ENV]: raw });
+      expect(timings).toEqual(DEFAULT_LEASE);
+      expect(warning).toContain(LEASE_TTL_ENV);
+    }
+  });
+
+  it('a holder on the setting fences on silence by its own timings', () => {
+    const { timings } = leaseTimings({ [LEASE_TTL_ENV]: '30000' });
+    expect(fenceOnSilence(25_999, 0, 3, timings)).toBe(false);
+    expect(fenceOnSilence(26_000, 0, 3, timings)).toBe(true);
+    expect(fenceOnSilence(26_000, 0, 1, timings)).toBe(false);
   });
 });

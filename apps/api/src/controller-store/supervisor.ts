@@ -19,15 +19,14 @@ import type { ControllerLeaseRecord, ControllerServiceOp, ControllerServiceResul
 import { controllerIdentity, litestreamBin, loadControlStoreConfig, storePaths, type ControlStoreConfig, type ControllerIdentity, type StorePaths } from './config';
 import { readBootReport, type BootReport } from './boot';
 import {
-  LEASE_RENEW_EVERY_MS,
-  LEASE_RETRY_MS,
-  LEASE_TTL_MS,
   fenceOnSilence,
+  leaseTimings,
   minEpoch,
   observe,
   renewalVerdict,
   takeoverDecision,
   type LeaseObservation,
+  type LeaseTimings,
 } from './lease';
 import { LitestreamProcess, type LitestreamStatus } from './litestream';
 import { readLocalMarker, readReplicaState, writeLocalMarker, writeReplicaMarker } from './replica';
@@ -94,6 +93,8 @@ export class ControllerStore {
   private readonly cfg: ControlStoreConfig;
   private readonly boot: BootReport | null;
   private readonly leaseEnabled: boolean;
+  /** The lease timings, from the lease TTL setting (DR-041). */
+  private readonly timings: LeaseTimings;
 
   constructor(private readonly deps: StoreDeps) {
     const env = deps.env ?? process.env;
@@ -102,6 +103,9 @@ export class ControllerStore {
     this.cfg = loadControlStoreConfig(env);
     this.boot = readBootReport(this.paths);
     this.leaseEnabled = env.SWARMY_CONTROLLER_LEASE !== 'off' && !!env.SWARMY_TASK_ID;
+    const lease = leaseTimings(env);
+    this.timings = lease.timings;
+    if (lease.warning) deps.log(`controller store: ${lease.warning}`);
   }
 
   start(): void {
@@ -142,7 +146,7 @@ export class ControllerStore {
         holder: this.id.taskId,
         node: this.id.nodeId,
         hostname: this.id.hostname,
-        ttlMs: LEASE_TTL_MS,
+        ttlMs: this.timings.ttlMs,
         expect: expect ?? null,
         minEpoch: floor,
       });
@@ -166,7 +170,7 @@ export class ControllerStore {
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
     this.deps.log(`controller store: lease acquired (epoch ${this.epoch})`);
-    this.timers.push(setInterval(() => void this.renewTick(), LEASE_RENEW_EVERY_MS));
+    this.timers.push(setInterval(() => void this.renewTick(), this.timings.renewEveryMs));
     this.timers.push(setInterval(() => this.watchdog(), 1_000));
     // A move labelled the other managers "avoid"; we're here now, so undo it.
     void this.call(node, { kind: 'move.clear' });
@@ -249,7 +253,7 @@ export class ControllerStore {
           holder: this.id.taskId,
           node: this.id.nodeId,
           hostname: this.id.hostname,
-          ttlMs: LEASE_TTL_MS,
+          ttlMs: this.timings.ttlMs,
           epoch: this.epoch,
         });
         const v = renewalVerdict(res, self);
@@ -268,7 +272,7 @@ export class ControllerStore {
             holder: this.id.taskId,
             node: this.id.nodeId,
             hostname: this.id.hostname,
-            ttlMs: LEASE_TTL_MS,
+            ttlMs: this.timings.ttlMs,
             expect: v.lease,
             minEpoch: this.epoch,
           });
@@ -286,7 +290,7 @@ export class ControllerStore {
         // unknown: no answer or a CAS race on our own lease — try the next manager.
       }
       // Nothing confirmed: retry soon instead of waiting a whole interval.
-      this.retryTimer = setTimeout(() => void this.renewTick(), LEASE_RETRY_MS);
+      this.retryTimer = setTimeout(() => void this.renewTick(), this.timings.retryMs);
     } finally {
       this.renewing = false;
     }
@@ -305,11 +309,11 @@ export class ControllerStore {
     if (this.role !== 'leader') return;
     const now = performance.now();
     const managers = this.deps.managerCount?.() ?? null;
-    if (fenceOnSilence(now, this.lastOkSentAt, managers)) {
+    if (fenceOnSilence(now, this.lastOkSentAt, managers, this.timings)) {
       this.fence(`no successful renewal for ${Math.round((now - this.lastOkSentAt) / 1000)}s`);
       return;
     }
-    if (managers === 1 && !this.silenceWarned && now - this.lastOkSentAt > LEASE_TTL_MS) {
+    if (managers === 1 && !this.silenceWarned && now - this.lastOkSentAt > this.timings.ttlMs) {
       this.silenceWarned = true;
       this.deps.log(
         `controller store: no confirmed lease renewal for ${Math.round((now - this.lastOkSentAt) / 1000)}s; single-manager swarm, so no other controller can run. Still writing and retrying.`,

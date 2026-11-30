@@ -48,8 +48,8 @@ Quality targets under ISO/IEC 25010:2023 "Reliability". Every number is already 
 
 - Status: Proposed
 - Revision: 1
-- Target: Lease renews every 10 s; a holder that can't renew stops writing at 52 s (the plan said 30 s)
-- Checked by: Lease test; open decision DR-041
+- Target: By default the lease renews every 10 s and a holder that can't renew stops writing at 52 s; `SWARMY_CONTROLLER_LEASE_TTL_MS` changes both in proportion (DR-041)
+- Checked by: `apps/api/src/controller-store/lease.test.ts`
 
 ## NFR-017 · Mesh control-plane move
 
