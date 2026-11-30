@@ -23,7 +23,7 @@ import {
   pullFailure,
 } from './diagnosis-signals';
 import type { InvServiceStatus } from './inventory';
-import { lastGoodRelease, releaseLabel } from './release-label';
+import { releaseLabel } from './release-label';
 import type { ReleaseView } from './views';
 
 // ── settings (BR-100: every threshold is named, with a default) ─────────────
@@ -41,6 +41,8 @@ export interface DiagnosisSettings {
   maxPartsRead: number;
   /** How long the controller waits for a part's last lines (ms). */
   logReadTimeoutMs: number;
+  /** A missing variable is read only from this many last lines (the ones just before it stopped). */
+  missingVariableLines: number;
 }
 
 export const DEFAULT_DIAGNOSIS_SETTINGS: Readonly<DiagnosisSettings> = {
@@ -50,6 +52,7 @@ export const DEFAULT_DIAGNOSIS_SETTINGS: Readonly<DiagnosisSettings> = {
   logTailLines: 40,
   maxPartsRead: 3,
   logReadTimeoutMs: 4_000,
+  missingVariableLines: 8,
 };
 
 // ── input: what the gatherer (or the demo) knows ────────────────────────────
@@ -67,6 +70,8 @@ export interface DiagnosisPart {
   /** The Swarm task's last error (already through `explainImagePullError`). */
   lastError?: string;
   lastErrorAt?: number;
+  /** When this run of failures began (the oldest failed task Swarm keeps); undefined from an older agent. */
+  failingSince?: number;
   /** Failed tasks in the agent's recent window (10 min). */
   recentFailures?: number;
   /** Memory limit per copy: bytes, null = no limit, undefined = the spec wasn't read. */
@@ -189,20 +194,35 @@ export function brokenParts<P extends Pick<DiagnosisPart, 'status' | 'replicas' 
 
 interface Suspect {
   head: ReleaseView;
+  /** The newest healthy release older than the one live when the failures began. */
   putBack: ReleaseView | null;
-  /** The head went out in the window before the failures began. */
+  /** The head went out in the window just before the failures began. */
   suspect: boolean;
+  /** When the failures began (ms), as far as Swarm remembers. */
+  since: number;
 }
 
+/**
+ * Which deploy the failures follow, and what to put back (DR-059). `since` is
+ * when this run of failures began (the oldest failed task Swarm keeps). The
+ * release live at that moment is the one in question: a deploy made DURING
+ * the failures is never the suspect, and the put-back is older than the
+ * release live when they began, so it can't be one that was already failing.
+ * Without `since` (an older agent) no deploy is the suspect; put back is only
+ * offered beside the other ways forward.
+ */
 function releaseSuspect(releases: ReleaseView[], since: number | undefined, now: number, s: DiagnosisSettings): Suspect | null {
   const head = releases[0];
   if (!head) return null;
-  const putBack = lastGoodRelease(releases) ?? null;
-  const at = Date.parse(head.createdAt);
+  const at = (r: ReleaseView): number => Date.parse(r.createdAt);
   const from = since ?? now;
-  const live = head.status === 'deploying' || head.status === 'healthy' || head.status === 'failed';
-  const suspect = live && Number.isFinite(at) && from >= at && from - at <= s.releaseSuspectMinutes * 60_000;
-  return { head, putBack, suspect: suspect || head.status === 'failed' };
+  const liveIdx = releases.findIndex((r) => Number.isFinite(at(r)) && at(r) <= from);
+  // Every release went out after the failures began: none of them is known to have worked.
+  if (liveIdx < 0) return { head, putBack: null, suspect: false, since: from };
+  const putBack = releases.slice(liveIdx + 1).find((r) => r.status === 'healthy' || r.status === 'superseded') ?? null;
+  const suspect =
+    since !== undefined && liveIdx === 0 && head.status !== 'rolled-back' && from - at(head) <= s.releaseSuspectMinutes * 60_000;
+  return { head, putBack, suspect, since: from };
 }
 
 // ── the rules ────────────────────────────────────────────────────────────────
@@ -219,7 +239,7 @@ interface Finding {
   evidence: string[];
 }
 
-function find(p: DiagnosisPart, rel: Suspect | null, now: number, s: DiagnosisSettings): Finding {
+function find(p: DiagnosisPart, rel: Suspect | null, s: DiagnosisSettings): Finding {
   const lines = p.logTail ?? [];
   const err = p.lastError;
   const exit = exitCodeOf(err);
@@ -252,24 +272,7 @@ function find(p: DiagnosisPart, rel: Suspect | null, now: number, s: DiagnosisSe
         };
   }
 
-  const missing = missingVariable(lines);
-  if (missing) {
-    const isSet = p.envKeys?.includes(missing.key) ?? false;
-    return {
-      rule: 'missing-variable',
-      headline: isSet ? `${p.short} says ${missing.key} is missing.` : `${p.short} stops because ${missing.key} isn’t set.`,
-      cause: isSet
-        ? `It printed ${quoteWords(missing.line)} and stopped, though ${missing.key} is set. Its value may be empty or wrong.`
-        : `It printed ${quoteWords(missing.line)} and stopped. ${missing.key} isn’t one of its variables yet.`,
-      quote: missing.line,
-      fix: isSet
-        ? { kind: 'open', place: 'variables', serviceId: p.id, label: `Check ${missing.key}` }
-        : { kind: 'set-variable', serviceId: p.id, serviceName: p.name, part: p.short, key: missing.key },
-      rollbackLeads: false,
-      evidence: [...base, `rule: missing-variable · ${missing.key} ${isSet ? 'is on the spec' : 'is not on the spec'}`],
-    };
-  }
-
+  // Memory first: a part killed for memory often prints warnings about other things on the way down.
   const memLine = memoryLine(lines);
   const strongMemory = !!memLine || errorSaysMemory(err);
   const health = p.health;
@@ -278,6 +281,10 @@ function find(p: DiagnosisPart, rel: Suspect | null, now: number, s: DiagnosisSe
   if (strongMemory || (exit === KILLED_EXIT_CODE && !healthFailing)) {
     return memoryFinding(p, memLine, exit, base, s);
   }
+
+  // Only the last few lines, the ones just before it stopped (warnings are skipped by the reader).
+  const missing = missingVariable(lines.slice(-s.missingVariableLines));
+  if (missing) return missingFinding(p, missing, base);
 
   if (healthFailing) {
     const cmd = healthCommand(health?.test);
@@ -314,7 +321,7 @@ function find(p: DiagnosisPart, rel: Suspect | null, now: number, s: DiagnosisSe
     return {
       rule: 'release',
       headline: `${p.short} started failing right after the last deploy.`,
-      cause: `${releaseLabel(rel.head)} went out ${spanWords((p.lastErrorAt ?? now) - Date.parse(rel.head.createdAt))} before it began failing${rel.putBack ? `, and ${releaseLabel(rel.putBack)} ran fine before it` : ''}.`,
+      cause: `${releaseLabel(rel.head)} went out ${spanWords(rel.since - Date.parse(rel.head.createdAt))} before it began failing${rel.putBack ? `, and ${releaseLabel(rel.putBack)} ran fine before it` : ''}.`,
       quote: errorLine(lines),
       fix: null,
       rollbackLeads: true,
@@ -352,6 +359,17 @@ function memoryFinding(p: DiagnosisPart, memLine: string | null, exit: number | 
       evidence,
     };
   }
+  if (limit === undefined) {
+    return {
+      rule: 'memory',
+      headline: `${p.short} keeps running out of memory.`,
+      cause: `${how}${times}. swarmy couldn’t read its memory limit just now, so it can’t say how much more to give it.`,
+      quote: memLine,
+      fix: { kind: 'open', place: 'part-settings', serviceId: p.id, label: 'Check its memory' },
+      rollbackLeads: false,
+      evidence,
+    };
+  }
   return {
     rule: 'memory',
     headline: `${p.short} keeps running out of memory.`,
@@ -360,6 +378,33 @@ function memoryFinding(p: DiagnosisPart, memLine: string | null, exit: number | 
     fix: null,
     rollbackLeads: false,
     evidence,
+  };
+}
+
+function missingFinding(p: DiagnosisPart, missing: { key: string; line: string }, base: string[]): Finding {
+  const { key, line } = missing;
+  const said = `It printed ${quoteWords(line)} and stopped.`;
+  const check: DiagnosisFix = { kind: 'open', place: 'variables', serviceId: p.id, label: `Check ${key}` };
+  if (p.envKeys === undefined) {
+    return {
+      rule: 'missing-variable',
+      headline: `${p.short} says ${key} is missing.`,
+      cause: `${said} swarmy couldn’t read its variables just now, so it can’t tell whether ${key} is set.`,
+      quote: line,
+      fix: check,
+      rollbackLeads: false,
+      evidence: [...base, `rule: missing-variable · ${key} · variables unread`],
+    };
+  }
+  const isSet = p.envKeys.includes(key);
+  return {
+    rule: 'missing-variable',
+    headline: isSet ? `${p.short} says ${key} is missing.` : `${p.short} stops because ${key} isn’t set.`,
+    cause: isSet ? `${said} ${key} is set, so its value may be empty or wrong.` : `${said} ${key} isn’t one of its variables yet.`,
+    quote: line,
+    fix: isSet ? check : { kind: 'set-variable', serviceId: p.id, serviceName: p.name, part: p.short, key },
+    rollbackLeads: false,
+    evidence: [...base, `rule: missing-variable · ${key} ${isSet ? 'is on the spec' : 'is not on the spec'}`],
   };
 }
 
@@ -399,7 +444,7 @@ export function planWords(fix: DiagnosisFix): string {
       return fix.place === 'registry'
         ? 'Sign in once and every app’s downloads use it.'
         : fix.place === 'variables'
-          ? 'Its variables open with this one first.'
+          ? 'Its variables and secrets open; check the value there.'
           : 'Its settings open over the app.';
   }
 }
@@ -428,8 +473,8 @@ export function diagnoseApp(input: DiagnosisInput): AppDiagnosis | null {
   const s: DiagnosisSettings = { ...DEFAULT_DIAGNOSIS_SETTINGS, ...input.settings };
   const main = brokenParts(input.parts)[0];
   if (!main) return null;
-  const rel = releaseSuspect(input.releases, main.lastErrorAt, input.now, s);
-  const f = find(main, rel, input.now, s);
+  const rel = releaseSuspect(input.releases, main.failingSince, input.now, s);
+  const f = find(main, rel, s);
 
   const retry: DiagnosisFix = { kind: 'retry', serviceId: main.id, part: main.short };
   const rollback: DiagnosisFix | null = rel?.putBack

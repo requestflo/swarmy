@@ -5,7 +5,7 @@ import type { AppItem } from '@/components/apps/use-apps';
 import { CardSkeleton } from '@/components/states';
 import { useAppDiagnosis, useWhyDownActions } from './use-why-down';
 import { WhyDownFixes } from './why-down-fixes';
-import { fixTech, tailAtSummary, whyDownTone } from './why-down-model';
+import { fixTech, tailAtSummary, whyDownEyebrow, whyDownTone } from './why-down-model';
 
 /**
  * "Why is my app down?" at the top of the app (BR-106, BR-107, BR-110): the
@@ -15,13 +15,13 @@ import { fixTech, tailAtSummary, whyDownTone } from './why-down-model';
  */
 export function AppWhyDown({ app }: { app: AppItem }): React.JSX.Element | null {
   const q = useAppDiagnosis(app.name);
-  const actions = useWhyDownActions(app.name);
+  const actions = useWhyDownActions();
 
   if (q.isPending) return <CardSkeleton lines={3} />;
   if (q.isError) {
     return (
       <NextAction
-        eyebrow="Why it’s down"
+        eyebrow="What’s wrong"
         tone={app.words.tone}
         title={app.words.say}
         actions={<Button onClick={() => void q.refetch()}>Look again</Button>}
@@ -37,7 +37,7 @@ export function AppWhyDown({ app }: { app: AppItem }): React.JSX.Element | null 
   const tail = d.logTail.length ? <LogTail lines={d.logTail} /> : null;
   return (
     <NextAction
-      eyebrow="Why it’s down"
+      eyebrow={whyDownEyebrow(d)}
       tone={whyDownTone(d)}
       title={d.headline}
       tech={[...d.evidence, fixTech(d.fix)].join(' · ')}

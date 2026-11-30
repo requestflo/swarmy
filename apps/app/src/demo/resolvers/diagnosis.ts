@@ -16,11 +16,13 @@ const MB = 1024 ** 2;
 const MIN = 60_000;
 
 /** What the demo agent "saw" for a part: the task error and its last lines. */
-const SEEN: Record<string, { lastError: string; recentFailures: number; agoMs: number; logTail: string[]; healAboveBytes: number }> = {
+const SEEN: Record<string, { lastError: string; recentFailures: number; agoMs: number; sinceMs: number; logTail: string[]; healAboveBytes: number }> = {
   'svc-checkout': {
     lastError: 'task: non-zero exit (137)',
     recentFailures: 3,
     agoMs: 2 * MIN,
+    // It began failing 12 minutes ago, 8 minutes after v1.9.0 went out.
+    sinceMs: 12 * MIN,
     healAboveBytes: 256 * MB,
     logTail: [
       '> node dist/checkout.js',
@@ -52,7 +54,7 @@ function partsOf(s: DemoStore, stack: string): DiagnosisPart[] {
         cpuLimit: limit?.cpus ?? null,
         envKeys: Object.keys(sv?.env ?? {}),
         health: null,
-        ...(seen ? { lastError: seen.lastError, lastErrorAt: Date.now() - seen.agoMs, recentFailures: seen.recentFailures, logTail: seen.logTail } : {}),
+        ...(seen ? { lastError: seen.lastError, lastErrorAt: Date.now() - seen.agoMs, failingSince: Date.now() - seen.sinceMs, recentFailures: seen.recentFailures, logTail: seen.logTail } : {}),
       };
     });
 }

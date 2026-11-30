@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import type { ReleaseView } from '@swarmy/core';
-import { fixTech, memoryUpdate, tailAtSummary, variableKind, whyDownTone } from './why-down-model';
+import { fixTech, memoryUpdate, tailAtSummary, variableKind, whyDownEyebrow, whyDownTone } from './why-down-model';
 
 const MB = 1024 ** 2;
 const REL: ReleaseView = {
@@ -35,9 +35,17 @@ describe('why-down card model (BR-106, BR-110)', () => {
     expect(memoryUpdate({ ...fix, cpus: null })).toEqual({ id: 'svc-web', resources: { limits: { memoryBytes: 512 * MB } } });
   });
 
-  it('stores a secret-looking variable as a secret', () => {
+  it('stores a secret-looking variable as a secret, judged by its value too (BR-010)', () => {
     expect(variableKind('STRIPE_SECRET_KEY')).toBe('secret');
-    expect(variableKind('PUBLIC_URL')).toBe('plain');
+    expect(variableKind('PUBLIC_URL', 'https://shop.example')).toBe('plain');
+    // A connection string with a password is a secret, whatever its name.
+    expect(variableKind('DATABASE_URL', 'postgres://app:hunter2@db:5432/app')).toBe('secret');
+    expect(variableKind('DATABASE_URL', 'postgres://db:5432/app')).toBe('plain');
+  });
+
+  it('heads the card “Why it’s down” only when nothing is running', () => {
+    expect(whyDownEyebrow({ state: 'down' })).toBe('Why it’s down');
+    expect(whyDownEyebrow({ state: 'partly' })).toBe('What’s wrong');
   });
 
   it('names the existing action each fix runs', () => {

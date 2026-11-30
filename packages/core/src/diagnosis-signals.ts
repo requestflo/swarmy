@@ -66,10 +66,18 @@ const MISSING_VAR: RegExp[] = [
   /\b([A-Z][A-Z0-9_]*_[A-Z0-9_]+): Required\b/,
 ];
 
-/** The variable the last lines say is missing, and the line that said it. */
+/**
+ * A line that only warns: the app carries on without the variable
+ * ("SENTRY_DSN is not set, error reporting disabled"), so it isn't why it stopped.
+ */
+const WARNING_LINE =
+  /\b(warn(ing)?|info|notice|debug)\b|\b(disabled|skipping|skipped|ignored|optional|falling back|using (the )?default)/i;
+
+/** The variable the last lines say is missing, and the line that said it. Warnings don't count. */
 export function missingVariable(lines: readonly string[]): { key: string; line: string } | null {
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]!;
+    if (WARNING_LINE.test(line)) continue;
     for (const re of MISSING_VAR) {
       const key = re.exec(line)?.[1];
       if (key && VAR_NAME.test(key)) return { key, line };
@@ -105,6 +113,7 @@ const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
 
 /** Log chunks → clean lines: split on newlines, drop colour codes and blanks, keep the last `max`. */
 export function tailLines(chunks: readonly string[], max: number): string[] {
+  if (!(max > 0)) return [];
   const out: string[] = [];
   for (const c of chunks) {
     for (const raw of c.split(/\r?\n/)) {
@@ -112,7 +121,7 @@ export function tailLines(chunks: readonly string[], max: number): string[] {
       if (l.trim()) out.push(l.length > 400 ? `${l.slice(0, 399)}…` : l);
     }
   }
-  return out.slice(-Math.max(0, max));
+  return out.slice(-max);
 }
 
 /** A health check's command as a person would type it: `["CMD", "wget", "-qO-", "…"]` → `wget -qO- …`. */

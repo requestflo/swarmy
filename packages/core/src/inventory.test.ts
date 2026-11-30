@@ -200,6 +200,13 @@ test('summarizeTasks: counts recent failed/rejected tasks and keeps the newest e
   expect(th.lastError).toBe('task: non-zero exit (137)');
   expect(th.lastErrorAt).toBe(NOW - 30_000);
   expect(th.starting).toBe(true);
+  // DR-059: the run of failures began with the oldest one Swarm remembers, even outside the 10-min count.
+  expect(th.failingSince).toBe(NOW - TASK_FAILURE_WINDOW_MS - 60_000);
+});
+
+test('summarizeTasks: no failure, no failingSince (DR-059)', () => {
+  const th = summarizeTasks([{ DesiredState: 'running', Status: { State: 'running', Timestamp: iso(5_000) } }], NOW);
+  expect(th.failingSince).toBeUndefined();
 });
 
 test('summarizeTasks: a pending task with a placement error is not "starting"', () => {

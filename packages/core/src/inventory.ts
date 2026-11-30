@@ -210,6 +210,7 @@ export function summarizeTasks(tasks: TaskLike[], now: number = Date.now()): Tas
   let recentFailures = 0;
   let lastError: string | undefined;
   let lastErrorAt: number | undefined;
+  let failingSince: number | undefined;
   let starting = false;
   for (const t of tasks) {
     const state = t.Status?.State ?? '';
@@ -217,6 +218,8 @@ export function summarizeTasks(tasks: TaskLike[], now: number = Date.now()): Tas
     if (t.DesiredState === 'running' && STARTING_STATES.has(state) && !t.Status?.Err) starting = true;
     const failed = state === 'failed' || state === 'rejected';
     if (failed && (!at || now - at <= TASK_FAILURE_WINDOW_MS)) recentFailures++;
+    // The oldest failure Swarm still remembers: when this run of failures began.
+    if (failed && at && (failingSince === undefined || at < failingSince)) failingSince = at;
     const exit = t.Status?.ContainerStatus?.ExitCode;
     const err =
       t.Status?.Err ||
@@ -230,6 +233,7 @@ export function summarizeTasks(tasks: TaskLike[], now: number = Date.now()): Tas
     recentFailures,
     ...(lastError ? { lastError } : {}),
     ...(lastError && lastErrorAt ? { lastErrorAt } : {}),
+    ...(failingSince ? { failingSince } : {}),
     starting,
   };
 }

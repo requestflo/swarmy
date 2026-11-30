@@ -20,9 +20,18 @@ export function tailAtSummary(d: Pick<AppDiagnosis, 'rule' | 'quote' | 'logTail'
   return d.rule === 'unknown' || (d.rule === 'crash' && !d.quote);
 }
 
-/** A secret-looking name is stored as a secret (write-only); the rest as a plain variable. */
-export function variableKind(key: string): 'secret' | 'plain' {
-  return looksSecret(key) ? 'secret' : 'plain';
+/**
+ * A secret-looking name OR value (a URL with a password, a token) is stored
+ * as a secret, write-only; the rest as a plain variable (BR-010). Decided
+ * when the person submits, from what they typed.
+ */
+export function variableKind(key: string, value = ''): 'secret' | 'plain' {
+  return looksSecret(key, value) ? 'secret' : 'plain';
+}
+
+/** The card's eyebrow: "Why it’s down" only when nothing is running. */
+export function whyDownEyebrow(d: Pick<AppDiagnosis, 'state'>): string {
+  return d.state === 'down' ? 'Why it’s down' : 'What’s wrong';
 }
 
 /**
@@ -42,9 +51,7 @@ export function fixTech(fix: DiagnosisFix): string {
     case 'memory':
       return `services.update · ${fix.part} limits.memory ${memoryWords(fix.fromBytes)} → ${memoryWords(fix.toBytes)} · rolling`;
     case 'set-variable':
-      return variableKind(fix.key) === 'secret'
-        ? `secrets.create + secrets.attach · ${fix.key} on ${fix.serviceName} · write-only`
-        : `services.update · env ${fix.key} on ${fix.serviceName} · rolling`;
+      return `services.setSecretVar (env delivery) when the name or value looks secret, else services.update env · ${fix.key} on ${fix.serviceName} · rolling`;
     case 'rollback':
       return `releases.rollback · redeploys ${fix.release.images.map((i) => i.image).join(', ') || fix.release.id} as a new release`;
     case 'retry':

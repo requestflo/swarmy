@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Link } from '@tanstack/react-router';
 import { fixLabel, type AppDiagnosis, type DiagnosisFix } from '@swarmy/core';
 import { Button, Input } from '@swarmy/ui';
+import { variableKind } from './why-down-model';
 import { RollbackConfirm } from '@/components/releases/rollback-confirm';
 import type { WhyDownActions } from './use-why-down';
 
@@ -60,7 +61,10 @@ function FixButton({
   );
 }
 
-/** "Set DATABASE_URL": the one typed field and its button (two steps, BR-107). */
+/**
+ * "Set DATABASE_URL": the one typed field and its button (two steps, BR-107).
+ * Masked as soon as the name or the value looks secret (BR-010).
+ */
 function SetVariable({
   fix,
   variant,
@@ -71,6 +75,7 @@ function SetVariable({
   actions: WhyDownActions;
 }): React.JSX.Element {
   const [value, setValue] = React.useState('');
+  const secret = variableKind(fix.key, value) === 'secret';
   return (
     <form
       className="flex min-w-0 flex-1 basis-72 flex-wrap items-center gap-2"
@@ -82,6 +87,8 @@ function SetVariable({
       <Input
         aria-label={`Value of ${fix.key}`}
         autoComplete="off"
+        spellCheck={false}
+        type={secret ? 'password' : 'text'}
         value={value}
         placeholder={`Value of ${fix.key}`}
         onChange={(e) => setValue(e.target.value)}

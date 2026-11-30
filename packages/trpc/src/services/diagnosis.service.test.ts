@@ -24,8 +24,11 @@ const svc = (name: string, extra: Partial<SwarmServiceInfo> = {}): SwarmServiceI
   ...extra,
 });
 
-const crashing = (name: string, lastError: string): SwarmServiceInfo =>
-  svc(name, { runningReplicas: 0, taskHealth: { recentFailures: 3, lastError, lastErrorAt: Date.now() - 30_000, starting: false } });
+const crashing = (name: string, lastError: string, failingSinceAgoMs = 2 * 60_000): SwarmServiceInfo =>
+  svc(name, {
+    runningReplicas: 0,
+    taskHealth: { recentFailures: 3, lastError, lastErrorAt: Date.now() - 30_000, failingSince: Date.now() - failingSinceAgoMs, starting: false },
+  });
 
 interface Opts {
   services: SwarmServiceInfo[];
@@ -142,19 +145,19 @@ describe('diagnoseAppDown — reads only what Docker already knows (BR-106, BR-1
     expect(d.logTail).toEqual([]);
   });
 
+  const row = (id: string, status: string, agoMs: number, tag: string) => ({
+    id,
+    stackName: 'shop',
+    status,
+    imagesJson: [{ name: 'web', image: `ghcr.io/acme/web:${tag}` }],
+    actor: 'ana@acme.dev',
+    strategyJson: null,
+    healthGateJson: null,
+    notes: null,
+    createdAt: new Date(Date.now() - agoMs),
+  });
+
   it('puts back the last healthy release when the failures began right after a deploy', async () => {
-    const now = Date.now();
-    const row = (id: string, status: string, agoMs: number, tag: string) => ({
-      id,
-      stackName: 'shop',
-      status,
-      imagesJson: [{ name: 'web', image: `ghcr.io/acme/web:${tag}` }],
-      actor: 'ana@acme.dev',
-      strategyJson: null,
-      healthGateJson: null,
-      notes: null,
-      createdAt: new Date(now - agoMs),
-    });
     const { ctx } = mockCtx({
       services: [crashing('shop_web', 'task: non-zero exit (1)')],
       releases: [row('r2', 'FAILED', 5 * 60_000, '2.0.0'), row('r1', 'HEALTHY', 86_400_000, '1.9.0')],
@@ -162,5 +165,14 @@ describe('diagnoseAppDown — reads only what Docker already knows (BR-106, BR-1
     const d = (await diagnoseAppDown(ctx, { stack: 'shop' }))!;
     expect(d.fix.kind).toBe('rollback');
     expect(d.fix.kind === 'rollback' ? [d.fix.release.id, d.fix.label] : null).toEqual(['r1', 'v1.9.0']);
+  });
+
+  it('reads when the failures began from the agent, so a deploy made during them is not blamed (DR-059)', async () => {
+    const { ctx } = mockCtx({
+      services: [crashing('shop_web', 'task: non-zero exit (1)', 60 * 60_000)],
+      releases: [row('r2', 'FAILED', 5 * 60_000, '2.0.0'), row('r1', 'HEALTHY', 86_400_000, '1.9.0')],
+    });
+    const d = (await diagnoseAppDown(ctx, { stack: 'shop' }))!;
+    expect(d.fix.kind).toBe('retry');
   });
 });

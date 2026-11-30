@@ -40,6 +40,10 @@ describe('missingVariable — how apps say a variable is missing', () => {
     expect(missingVariable(['the database is not set up yet', 'missing config file at /etc/app.yml'])).toBeNull();
   });
 
+  it('skips lines that only warn (the app carries on without it)', () => {
+    expect(missingVariable(['SENTRY_DSN is not set, error reporting disabled', 'WARN: REDIS_URL is not set, using the in-memory cache'])).toBeNull();
+  });
+
   it('takes the most recent mention', () => {
     expect(missingVariable(['FOO_BAR is not set', 'BAZ_QUX is not set'])?.key).toBe('BAZ_QUX');
   });
@@ -62,6 +66,7 @@ describe('memoryLine and pullFailure', () => {
 describe('tailLines, errorLine and healthCommand', () => {
   it('splits chunks, strips colour and keeps the last lines', () => {
     expect(tailLines(['a\nb\n', '\x1b[31mc\x1b[0m\n\n', 'd'], 3)).toEqual(['b', 'c', 'd']);
+    expect(tailLines(['a', 'b'], 0)).toEqual([]);
   });
 
   it('finds the last line that reads like an error', () => {

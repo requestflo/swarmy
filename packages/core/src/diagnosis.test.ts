@@ -18,7 +18,7 @@ const part = (short: string, extra: Partial<DiagnosisPart> = {}): DiagnosisPart 
 });
 
 const down = (short: string, extra: Partial<DiagnosisPart> = {}): DiagnosisPart =>
-  part(short, { status: 'failing', replicas: { desired: 1, running: 0 }, lastErrorAt: NOW - min(1), recentFailures: 4, ...extra });
+  part(short, { status: 'failing', replicas: { desired: 1, running: 0 }, lastErrorAt: NOW - min(1), failingSince: NOW - min(4), recentFailures: 4, ...extra });
 
 const release = (id: string, tag: string, status: ReleaseView['status'], agoMin: number): ReleaseView => ({
   id,
@@ -105,7 +105,7 @@ describe('diagnoseApp — failing right after a release → put the previous one
     const d = run([down('web', { lastErrorAt: NOW - min(1) })], RECENT)!;
     expect(d.rule).toBe('release');
     expect(d.headline).toBe('web started failing right after the last deploy.');
-    expect(d.cause).toBe('v2.0.0 went out 4 minutes before it began failing, and v1.9.0 ran fine before it.');
+    expect(d.cause).toBe('v2.0.0 went out 1 minute before it began failing, and v1.9.0 ran fine before it.');
     expect(d.fix.kind).toBe('rollback');
     expect(fixLabel(d.fix)).toBe('Put back v1.9.0');
     expect(d.also.map((f) => f.kind)).toEqual(['retry']);
@@ -185,5 +185,57 @@ describe('diagnoseApp — unknown → the log tail with Retry and Put back', () 
   it('counts copies when the worst part is only partly up', () => {
     const d = run([part('web', { status: 'degraded', replicas: { desired: 3, running: 1 } }), part('api')])!;
     expect(d.scope).toBe('web is running 1 of 3 copies. The other part is running.');
+  });
+});
+
+describe('diagnoseApp — review fixes (DR-059)', () => {
+  it('memory beats a warning about an optional variable', () => {
+    const d = run([
+      down('web', {
+        lastError: 'task: non-zero exit (137)',
+        memoryLimitBytes: 256 * MB,
+        logTail: ['SENTRY_DSN is not set, error reporting disabled', 'listening on :3000'],
+      }),
+    ])!;
+    expect(d.rule).toBe('memory');
+  });
+
+  it('reads a missing variable only from the last lines before it stopped', () => {
+    const early = ['DATABASE_URL is not set', ...Array.from({ length: 10 }, (_, i) => `GET /health 200 ${i}ms`)];
+    const d = run([down('api', { lastError: 'task: non-zero exit (1)', envKeys: [], logTail: early })])!;
+    expect(d.rule).toBe('crash');
+  });
+
+  it('a deploy made during a crash loop is not the suspect, and put back skips it', () => {
+    const during = [release('r3', '2.1.0', 'failed', 5), release('r2', '2.0.0', 'healthy', 600), release('r1', '1.9.0', 'superseded', 900)];
+    const d = run([down('web', { lastError: 'task: non-zero exit (1)', failingSince: NOW - min(60) })], during)!;
+    expect(d.rule).toBe('crash');
+    expect(d.fix.kind).toBe('retry');
+    const back = d.also.find((f) => f.kind === 'rollback');
+    expect(back?.kind === 'rollback' ? back.release.id : null).toBe('r1');
+  });
+
+  it('with no failure start (an older agent), no deploy is the suspect', () => {
+    const d = run([down('web', { failingSince: undefined })], RECENT)!;
+    expect(d.rule).toBe('unknown');
+    expect(d.fix.kind).toBe('retry');
+  });
+
+  it('never offers to put back a release made after the failures began', () => {
+    const d = run([down('web', { failingSince: NOW - min(700) })], RECENT)!;
+    expect(d.also.some((f) => f.kind === 'rollback')).toBe(false);
+  });
+
+  it('says so when the memory limit couldn’t be read', () => {
+    const d = run([down('web', { lastError: 'task: non-zero exit (137)' })])!;
+    expect(d.cause).toBe('Docker stopped it (exit 137), 4 times in 10 minutes. swarmy couldn’t read its memory limit just now, so it can’t say how much more to give it.');
+    expect(d.fix).toEqual({ kind: 'open', place: 'part-settings', serviceId: 'svc-web', label: 'Check its memory' });
+  });
+
+  it('says so when the variables couldn’t be read', () => {
+    const d = run([down('api', { logTail: ['Error: Missing required environment variable: DATABASE_URL'] })])!;
+    expect(d.headline).toBe('api says DATABASE_URL is missing.');
+    expect(d.cause).toBe('It printed “Error: Missing required environment variable: DATABASE_URL” and stopped. swarmy couldn’t read its variables just now, so it can’t tell whether DATABASE_URL is set.');
+    expect(d.fix).toEqual({ kind: 'open', place: 'variables', serviceId: 'svc-api', label: 'Check DATABASE_URL' });
   });
 });

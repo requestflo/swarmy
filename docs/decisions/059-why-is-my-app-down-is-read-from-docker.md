@@ -3,7 +3,7 @@ id: DR-059
 status: proposed
 date: 2026-11-30
 decision-makers: founder
-affects: BR-007, BR-100, BR-106, BR-107, BR-110, BR-111, NFR-041
+affects: BR-007, BR-011, BR-100, BR-106, BR-107, BR-110, BR-111, NFR-041
 ---
 
 # DR-059: "Why is my app down?" is read from Docker, and its fixes are actions swarmy already has
@@ -47,9 +47,22 @@ audited; DR-036, attribute-based policy).
   a deploy just before the failures began, and "can't see why yet" with the last lines.
 - A variable's value never leaves the controller: the rules see only variable names
   (BR-010).
-- The thresholds (how recent a deploy counts as the suspect, how much more memory to suggest
-  and its ceiling, how many lines to read) are named defaults in `@swarmy/core`
-  (`DEFAULT_DIAGNOSIS_SETTINGS`), as BR-100 asks. They are not yet an org setting in the
-  dashboard, swarmy.yaml, REST and Terraform (BR-101); that is follow-up work.
+- A deploy is blamed only when it went out shortly before this run of failures began. The
+  agent reports when that was (the oldest failed task Swarm still keeps, `failingSince`, a new
+  optional field as BR-011 allows). A deploy made during the failures is never blamed, and
+  "Put back" offers only a healthy release older than the one that was live when the failures
+  began, so it never offers one that was already failing. Without that time (an older agent),
+  no deploy is blamed.
+- **The thresholds stay code defaults for now, on purpose.** BR-100 (durations and thresholds
+  are named settings with a default) asks for each to be a named setting. Each threshold is
+  named, with its default, in one place: `DEFAULT_DIAGNOSIS_SETTINGS` in `@swarmy/core`. The
+  thresholds are how recent a deploy counts as the suspect, how much more memory to suggest
+  and its ceiling, how many lines to read, which last lines can name a missing variable, and
+  how long to wait for them. The gatherer already takes them as an input. They are not yet
+  something a team can change. That needs an owner (the org), and the same value in the
+  dashboard, swarmy.yaml, REST and Terraform with audited changes (BR-101). This first version
+  doesn't build that, because nobody can yet tell which of these numbers a team will want to
+  change. Until it is built, changing one takes a release. Wiring them to an org setting is
+  follow-up work and adds to this design without changing it.
 - An optional plain-words explanation from a configured AI model is follow-up work; nothing
   depends on it.

@@ -47,6 +47,7 @@ function baseOf(s: InvService, raw: SwarmServiceInfo | undefined, stack: string)
     ...(s.lastError ? { lastError: s.lastError } : {}),
     ...(s.lastErrorAt ? { lastErrorAt: s.lastErrorAt } : {}),
     ...(raw?.taskHealth ? { recentFailures: raw.taskHealth.recentFailures } : {}),
+    ...(raw?.taskHealth?.failingSince ? { failingSince: raw.taskHealth.failingSince } : {}),
   };
 }
 

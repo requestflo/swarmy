@@ -142,6 +142,13 @@ export const SwarmServiceInfo = z.object({
       lastError: z.string().optional(),
       /** When `lastError` was observed (task status timestamp, ms). */
       lastErrorAt: Timestamp.optional(),
+      /**
+       * The oldest failed/rejected task Swarm still keeps (its task history):
+       * when this run of failures began. Additive and optional (BR-011); an
+       * older agent omits it. "Why is my app down?" reads it to tell a deploy
+       * that started the failures from one made during them (DR-059).
+       */
+      failingSince: Timestamp.optional(),
       /** A desired-running task is mid-start (preparing = pulling, starting, …). */
       starting: z.boolean().default(false),
     })
