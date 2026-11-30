@@ -1,6 +1,8 @@
 import { JOIN_TOKEN_PREFIX } from '@swarmy/core';
 import {
+  buildContextRepo,
   ServiceModel,
+  type NeedsBuild,
   type ServiceModelOut,
   type TranslationWarning,
 } from '@swarmy/core/compose';
@@ -297,13 +299,15 @@ function seedApprovals(): TerminalApprovalView[] {
  */
 function parseComposeSource(
   source: string,
-): { models: ServiceModelOut[]; warnings: TranslationWarning[]; parseError?: string } {
+): { models: ServiceModelOut[]; warnings: TranslationWarning[]; parseError?: string; needsBuild?: NeedsBuild[] } {
   const warnings: TranslationWarning[] = [];
   const lines = source.replace(/\t/g, '  ').split('\n');
 
   interface Raw {
     name: string;
     image?: string;
+    /** `build:` as written (`.`, a git URL); `''` for the object form. */
+    build?: string;
     replicas?: number;
     ports: { target: number; published?: number }[];
     env: Record<string, string>;
@@ -362,6 +366,7 @@ function parseComposeSource(
     else if (key === 'replicas') current.replicas = Number(value);
     else if (key === 'ports' || key === 'environment') listKey = key;
     else if (key === 'build') {
+      current.build = value;
       warnings.push({
         level: 'warn',
         path: `${current.name}.build`,
@@ -375,7 +380,11 @@ function parseComposeSource(
     return { models: [], warnings: [], parseError: 'no services found in compose document' };
   }
 
-  const models = services.map((raw) => {
+  // A build: with no image: is named with its next action, like the controller (DR-060).
+  const needsBuild: NeedsBuild[] = services
+    .filter((raw) => raw.build !== undefined && !raw.image)
+    .map((raw) => ({ service: raw.name, context: raw.build || null, repo: buildContextRepo(raw.build || null) }));
+  const models = services.filter((raw) => !(raw.build !== undefined && !raw.image)).map((raw) => {
     if (!raw.image) {
       warnings.push({
         level: 'warn',
@@ -393,7 +402,7 @@ function parseComposeSource(
     });
   });
 
-  return { models, warnings };
+  return needsBuild.length ? { models, warnings, needsBuild } : { models, warnings };
 }
 
 // ── Resolvers ───────────────────────────────────────────────────────────────

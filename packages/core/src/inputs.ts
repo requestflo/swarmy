@@ -1272,7 +1272,16 @@ export const BlueprintPlanInput = z.object({
 });
 export type BlueprintPlanInput = z.infer<typeof BlueprintPlanInput>;
 
-export const BlueprintDeployInput = BlueprintPlanInput;
+export const BlueprintDeployInput = BlueprintPlanInput.extend({
+  /**
+   * Retry a run that stopped part-way, or change and deploy it again (DR-060,
+   * a template is retried from its failed step): the app's name may already
+   * hold what an earlier run of the SAME template made (its data, or its own
+   * parts), and every step reuses what is there instead of refusing.
+   * Anything else under that name still refuses the deploy.
+   */
+  resume: z.boolean().optional(),
+});
 export type BlueprintDeployInput = z.infer<typeof BlueprintDeployInput>;
 
 /** `deploys.firstLook`: the app's first-look checks (its primary address, or one of its own routes). */

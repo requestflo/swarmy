@@ -2,6 +2,7 @@ import type { ServiceDetail } from '@swarmy/core';
 import { findAppTemplate, loadTemplate, primaryService } from '@swarmy/templates';
 import type { DemoStore } from '../types';
 import { seedDemoRoute } from './ingress';
+import { seeDemoFailure, stillFailing } from './diagnosis-seen';
 
 /**
  * A demo deploy that comes alive over ~15 s, so the app page's "Deploying →
@@ -20,6 +21,8 @@ export const DATA_READY = 6_000;
 export const MAIN_START = 4_500;
 export const MAIN_READY = 10_000;
 export const CERT_READY = 13_000;
+/** A deploy named `…crash…` (first time only): its main part starts, then keeps being killed for memory. */
+export const MAIN_CRASH = MAIN_START + 1_500;
 
 interface DemoDeploy {
   stackId: string;
@@ -27,6 +30,8 @@ interface DemoDeploy {
   /** service id → is it the main (routed) service. */
   services: Record<string, boolean>;
   done: boolean;
+  /** The main part keeps failing until its fix is applied (BR-106 demo, diagnosis-seen.ts). */
+  crash?: string;
 }
 
 const deploys = (s: DemoStore): DemoDeploy[] => ((s.extra.demoDeploys ??= []) as DemoDeploy[]);
@@ -39,7 +44,7 @@ export interface DemoDeployPart {
 }
 
 /** Seed a fresh app's services (0/1, nothing pulled yet), pinned to node `pin` when given, and remember when it went out. */
-export function seedDemoDeploy(s: DemoStore, stackId: string, parts: DemoDeployPart[], pin?: string): ServiceDetail[] {
+export function seedDemoDeploy(s: DemoStore, stackId: string, parts: DemoDeployPart[], pin?: string, crash = false): ServiceDetail[] {
   const now = new Date().toISOString();
   const rid = (): string => Math.random().toString(36).slice(2, 7);
   const made = parts.map<ServiceDetail>((p) => ({
@@ -61,11 +66,14 @@ export function seedDemoDeploy(s: DemoStore, stackId: string, parts: DemoDeployP
     createdAt: now,
   }));
   s.services.push(...made);
+  const main = made.find((_, i) => parts[i]!.main);
+  if (crash && main) seeDemoFailure(s, main.id, crashSeen(main.name));
   deploys(s).push({
     stackId,
     at: Date.now(),
     services: Object.fromEntries(made.map((m, i) => [m.id, parts[i]!.main])),
     done: false,
+    ...(crash && main ? { crash: main.id } : {}),
   });
   return made;
 }
@@ -83,6 +91,12 @@ export function advanceDemoDeploys(s: DemoStore): void {
       if (!sv) continue;
       const start = main ? MAIN_START : DATA_START;
       const ready = main ? MAIN_READY : DATA_READY;
+      if (d.crash === id && stillFailing(s, id)) {
+        // Killed for memory each time it starts, until "Give it more memory" (diagnosis-seen.ts heals it).
+        sv.status = t >= MAIN_CRASH ? 'failed' : t >= start ? 'deploying' : 'pending';
+        sv.replicas = { desired: 1, running: 0 };
+        continue;
+      }
       sv.status = t >= ready ? 'running' : t >= start ? 'deploying' : 'pending';
       sv.replicas = { desired: 1, running: t >= ready ? 1 : 0 };
     }
@@ -136,10 +150,10 @@ export function demoDeployParts(
 /** Seed the app's services and give the main one an address (the domain asked for, else an automatic sslip.io one). */
 export function landDemoDeploy(
   s: DemoStore,
-  x: { stackId: string; stack: string; parts: DemoDeployPart[]; domain?: string; exposed: boolean; node?: string },
+  x: { stackId: string; stack: string; parts: DemoDeployPart[]; domain?: string; exposed: boolean; node?: string; crash?: boolean },
 ): string | null {
   if (!x.parts.some((p) => p.main) && x.parts[0]) x.parts[0].main = true;
-  const made = seedDemoDeploy(s, x.stackId, x.parts, x.node);
+  const made = seedDemoDeploy(s, x.stackId, x.parts, x.node, x.crash);
   const i = x.parts.findIndex((p) => p.main);
   const main = made[i];
   const part = x.parts[i];
@@ -156,4 +170,24 @@ export function landDemoDeploy(
     issuingUntil: Date.now() + CERT_READY,
   });
   return host;
+}
+
+const MB = 1024 ** 2;
+
+/** What the demo agent "saw" for a part that keeps running out of memory (its limit is 128 MB, blueprints.ts). */
+function crashSeen(name: string): Parameters<typeof seeDemoFailure>[2] {
+  return {
+    lastError: 'task: non-zero exit (137)',
+    recentFailures: 4,
+    agoMs: 20_000,
+    // It began failing after the deploy went out, so the deploy isn't blamed for an older release.
+    sinceMs: 30_000,
+    healAboveBytes: 128 * MB,
+    logTail: [
+      `> starting ${name}`,
+      'loading 412 MB search index into memory',
+      '<--- Last few GCs --->',
+      'FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory',
+    ],
+  };
 }

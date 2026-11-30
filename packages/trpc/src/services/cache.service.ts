@@ -979,6 +979,49 @@ export async function provisionCache(
 }
 
 /**
+ * A template run retried from its failed step reuses the cache an earlier run
+ * of it made (DR-060), instead of being refused because it exists. SERVER-SIDE
+ * ONLY: the password is read the one way Docker allows, `cat` of the mounted
+ * secret file inside the running primary, and goes only into the template's
+ * own tokens. Null when no such cluster exists (the caller provisions it).
+ */
+export async function adoptCache(
+  ctx: OrgContext,
+  input: { stack: string; cluster: string },
+): Promise<CacheProvisionResult | null> {
+  const c = findCluster(ctx, input.stack.trim(), input.cluster.trim());
+  if (!c) return null;
+  const target = c.primary ? resolveExecTarget(ctx, c.primary.name) : null;
+  if (!target) {
+    throw commandRejected(
+      `cache "${c.name}" from the earlier try isn't running yet, so swarmy can't reuse it. Try again in a minute.`,
+    );
+  }
+  const res = await ctx.hub
+    .dispatch<{ exitCode: number; output?: string }>(
+      target.nodeId,
+      'exec',
+      { target: { containerId: target.containerId }, cmd: ['cat', `/run/secrets/${CACHE_SECRET_TARGET}`], tty: false, stream: false },
+      { timeoutMs: EXEC_TIMEOUT_MS },
+    )
+    .catch(() => null);
+  if (!res || res.exitCode !== 0 || !res.output) {
+    throw commandRejected(`swarmy couldn't read the password of cache "${c.name}" from the earlier try. Try again in a minute.`);
+  }
+  const decl = declOf(c);
+  return {
+    stack: c.stack,
+    cluster: c.name,
+    engine: decl.engine,
+    topology: decl.topology,
+    host: cachePrimaryName(c.stack, c.name),
+    port: CACHE_PORT,
+    passwordSecret: cachePasswordSecretName(c.stack, c.name),
+    password: res.output.replace(/\r?\n$/, ''),
+  };
+}
+
+/**
  * Scale read replicas to N. Stamps the declared `swarmy.cache.replicas` label
  * (the reconcile target) AND converges immediately for instant feedback.
  */

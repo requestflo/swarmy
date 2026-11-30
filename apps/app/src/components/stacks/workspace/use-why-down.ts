@@ -6,9 +6,9 @@ import { useSetVariable } from './use-set-variable';
 import { memoryUpdate, putBackWords } from './why-down-model';
 
 /** The app's diagnosis (`diagnosis.app`), re-read every `pollMs` (DEFAULT_DIAGNOSIS_SETTINGS). */
-export function useAppDiagnosis(stack: string) {
+export function useAppDiagnosis(stack: string, enabled = true) {
   const trpc = useTRPC();
-  return useQuery({ ...trpc.diagnosis.app.queryOptions({ stack }), refetchInterval: DEFAULT_DIAGNOSIS_SETTINGS.pollMs });
+  return useQuery({ ...trpc.diagnosis.app.queryOptions({ stack }), enabled, refetchInterval: DEFAULT_DIAGNOSIS_SETTINGS.pollMs });
 }
 
 export interface WhyDownActions {

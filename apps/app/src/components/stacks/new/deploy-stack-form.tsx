@@ -5,6 +5,7 @@ import { Input, Label, Textarea, toast } from '@swarmy/ui';
 import { Depth, Tech } from '@/components/calm';
 import { useTRPC } from '@/integrations/trpc';
 import { handDeploy } from '@/components/deploy/deploy-handoff';
+import { composeDraft, dropDraft } from '@/components/deploy/deploy-again';
 import { policyRefusal } from '@/components/services/policy-refusal';
 import { useComposeCheck } from './use-compose-check';
 import { ComposeFeedback } from './compose-feedback';
@@ -25,9 +26,11 @@ export function DeployStackForm(): React.JSX.Element {
   const trpc = useTRPC();
   const qc = useQueryClient();
   const navigate = useNavigate();
-  const [name, setName] = React.useState('');
-  const [compose, setCompose] = React.useState('');
-  const [envSource, setEnvSource] = React.useState('');
+  // Back from "Change and redeploy": the file and variables it was sent with (BR-106).
+  const [draft] = React.useState(() => composeDraft());
+  const [name, setName] = React.useState(draft?.name ?? '');
+  const [compose, setCompose] = React.useState(draft?.composeSource ?? '');
+  const [envSource, setEnvSource] = React.useState(draft?.envSource ?? '');
   const check = useComposeCheck(compose);
 
   const deploy = useMutation(
@@ -45,7 +48,8 @@ export function DeployStackForm(): React.JSX.Element {
         }
         void qc.invalidateQueries();
         // Land on the app page's "Deploying → It's live" state.
-        handDeploy(vars.name, null, res.deployId);
+        handDeploy(vars.name, null, res.deployId, { kind: 'compose', name: vars.name, composeSource: vars.composeSource, ...(vars.envSource ? { envSource: vars.envSource } : {}) });
+        dropDraft('compose');
         void navigate({ to: '/stacks/$name', params: { name: vars.name }, search: { deployed: 1 } });
       },
       onError: (e) => toast.error(e.message),
@@ -53,7 +57,8 @@ export function DeployStackForm(): React.JSX.Element {
   );
 
   const nameOk = NAME_RE.test(name);
-  const ready = nameOk && compose.trim().length > 0 && check.status !== 'error';
+  // A service to build would be refused: the page offers the git deploy instead (DR-060).
+  const ready = nameOk && compose.trim().length > 0 && check.status !== 'error' && check.needsBuild.length === 0;
 
   const run = (): void =>
     deploy.mutate({ name, composeSource: compose, ...(envSource.trim() ? { envSource } : {}) });
@@ -63,7 +68,7 @@ export function DeployStackForm(): React.JSX.Element {
       <section aria-label="Your compose file" className="calm-card flex min-w-0 flex-col gap-4 px-5 py-5">
         <div className="grid gap-1.5">
           <Label htmlFor="stack-name">App name</Label>
-          <Input id="stack-name" className="font-mono" autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="my-app" />
+          <Input id="stack-name" className="font-mono" autoFocus={!draft} value={name} onChange={(e) => setName(e.target.value)} placeholder="my-app" />
           {name && !nameOk ? (
             <p className="text-tone-bad text-xs">Lowercase letters, digits, dots, dashes and underscores, starting with a letter or digit.</p>
           ) : (

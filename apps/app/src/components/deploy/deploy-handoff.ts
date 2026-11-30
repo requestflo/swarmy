@@ -1,4 +1,5 @@
 import type { BlueprintDeployResultView } from '@swarmy/core';
+import type { DeployAgain } from './deploy-again';
 
 /**
  * The hand-off from a Deploy button to the app page's "Deploying → It's live"
@@ -13,14 +14,21 @@ interface Handoff {
   startedAt: number;
   /** The traced deploy's id (`deploys.events`), when the controller traced it. */
   deployId: string | null;
+  /** What it was sent with, for "Change and redeploy" if it stops (BR-106). */
+  again: DeployAgain | null;
 }
 
 const handoffs = new Map<string, Handoff>();
 const dismissed = new Set<string>();
 
 /** Record a deploy that just went out; the app page picks it up. */
-export function handDeploy(stack: string, result: BlueprintDeployResultView | null = null, deployId?: string): void {
-  handoffs.set(stack, { result, startedAt: Date.now(), deployId: result?.deployId ?? deployId ?? null });
+export function handDeploy(
+  stack: string,
+  result: BlueprintDeployResultView | null = null,
+  deployId?: string,
+  again: DeployAgain | null = null,
+): void {
+  handoffs.set(stack, { result, startedAt: Date.now(), deployId: result?.deployId ?? deployId ?? null, again });
   dismissed.delete(stack);
 }
 
@@ -53,9 +61,10 @@ export function appWentOut(r: BlueprintDeployResultView): boolean {
 export function landOnDeployedApp(
   r: BlueprintDeployResultView,
   go: (to: { to: '/stacks/$name'; params: { name: string }; search: { deployed: number } }) => unknown,
+  again: DeployAgain | null = null,
 ): boolean {
   if (!appWentOut(r)) return false;
-  handDeploy(r.stackName, r);
+  handDeploy(r.stackName, r, undefined, again);
   void go({ to: '/stacks/$name', params: { name: r.stackName }, search: { deployed: 1 } });
   return true;
 }

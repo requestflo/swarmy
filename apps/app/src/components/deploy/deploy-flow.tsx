@@ -50,7 +50,7 @@ export function DeployFlow({ stack, pinned }: { stack: string; pinned: boolean }
         {liveAt !== null ? (
           <LiveView stack={stack} watch={watch} startedAt={watch.since ?? startedAt} liveAt={liveAt} onLeave={leave} banner={banner} afterLive={handoff?.result?.afterLive} />
         ) : (
-          <DeployingView stack={stack} watch={watch} banner={banner} />
+          <DeployingView stack={stack} watch={watch} banner={banner} again={handoff?.again ?? null} />
         )}
       </div>
     </div>

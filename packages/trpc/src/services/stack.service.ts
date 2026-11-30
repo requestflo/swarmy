@@ -17,13 +17,15 @@ import {
   ComposeStackError,
   interpolateCompose,
   modelToServiceSpec,
+  servicesNeedingBuild,
+  type NeedsBuild,
   type ComposeFile,
   type StackPlan,
   type TranslationWarning,
 } from '@swarmy/core/compose';
 import type { ServiceSpec, SwarmServiceInfo } from '@swarmy/core/protocol';
 import type { OrgContext } from '../context';
-import { commandRejected, mapDispatchError, notFound } from '../errors';
+import { buildNeeded, commandRejected, mapDispatchError, notFound } from '../errors';
 import { enforceAdmission } from './admission-gate';
 import { writeAudit } from './audit.service';
 import { resolveManagerNode } from './dispatch.service';
@@ -210,7 +212,7 @@ export function planComposeStack(
     const plan = composeToStack(doc, stack, { legacyVolumes });
     return warnings.length ? { ...plan, warnings: [...warnings, ...plan.warnings] } : plan;
   } catch (e) {
-    if (e instanceof ComposeStackError) throw commandRejected(e.message);
+    if (e instanceof ComposeStackError) throw e.code === 'needs-build' ? buildNeeded(e.message) : commandRejected(e.message);
     throw e;
   }
 }
@@ -835,6 +837,8 @@ export interface ParseComposeResult {
   warnings: TranslationWarning[];
   /** A structural parse error (invalid YAML), if any. */
   parseError?: string;
+  /** Services with `build:` and no `image:`: the deploy would be refused, so the page offers a git build (DR-060). */
+  needsBuild?: NeedsBuild[];
 }
 
 /** Parse pasted compose into service models + translation warnings (no side effects). */
@@ -848,5 +852,11 @@ export function parseCompose(source: string): ParseComposeResult {
   if (!doc || typeof doc !== 'object') {
     return { models: [], warnings: [], parseError: 'compose document is empty or not an object' };
   }
-  return composeToModels(doc as { services?: Record<string, unknown> });
+  const toBuild = servicesNeedingBuild(doc);
+  if (toBuild.length === 0) return composeToModels(doc as { services?: Record<string, unknown> });
+  // The rest are still read and listed; the ones to build are named on their own (DR-060).
+  const skip = new Set(toBuild.map((b) => b.service));
+  const services = (doc as { services?: Record<string, unknown> }).services ?? {};
+  const rest = Object.fromEntries(Object.entries(services).filter(([k]) => !skip.has(k)));
+  return { ...composeToModels({ ...(doc as object), services: rest }), needsBuild: toBuild };
 }

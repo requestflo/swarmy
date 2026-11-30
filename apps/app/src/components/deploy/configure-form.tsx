@@ -12,6 +12,7 @@ import { ConfigureControls } from './configure-controls';
 import { ConfigureIdentity } from './configure-identity';
 import { ConfigureSecrets } from './configure-secrets';
 import { ConfigureWhere } from './configure-where';
+import { templateDraft } from './deploy-again';
 import { useConfigureForm } from './use-configure-form';
 import { useTemplateDeploy } from './use-template-deploy';
 
@@ -23,9 +24,11 @@ const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(naviga
  * Code. One coral Deploy (⌘/Ctrl+Enter) runs the same `blueprints.deploy`.
  */
 export function ConfigureForm({ meta, name }: { meta: BlueprintMetaView; name?: string }): React.JSX.Element {
-  const form = useConfigureForm(meta, name);
+  // Back from "Change and redeploy": every value it was sent with, and the next deploy reuses what it made (DR-060).
+  const [draft] = React.useState(() => templateDraft(meta.id));
+  const form = useConfigureForm(meta, name, draft);
   const plan = useTemplatePlan(meta, form.params ?? undefined);
-  const deploy = useTemplateDeploy(meta);
+  const deploy = useTemplateDeploy(meta, { resume: !!draft });
   const label = form.params?.name ?? meta.name;
   const go = React.useCallback(() => {
     if (form.params) deploy.run(form.params);
@@ -80,7 +83,7 @@ export function ConfigureForm({ meta, name }: { meta: BlueprintMetaView; name?: 
         }
       />
       {deploy.result ? (
-        <BlueprintDeployResult result={deploy.result} onClose={deploy.clear} />
+        <BlueprintDeployResult result={deploy.result} onRetry={deploy.retry} onChange={deploy.change} pending={deploy.pending} error={deploy.error} />
       ) : (
         <div className="flex flex-col gap-5">
           <ConfigureIdentity meta={meta} form={form} autoHost={plan.data?.autoHost} planPending={plan.isPending} />
@@ -88,6 +91,11 @@ export function ConfigureForm({ meta, name }: { meta: BlueprintMetaView; name?: 
           <ConfigureSecrets meta={meta} form={form} plan={plan.data} />
           <ConfigureControls meta={meta} form={form} />
           {plan.isError ? <p className="text-tone-bad text-[13px]">{plan.error.message}</p> : null}
+          {deploy.error ? (
+            <p role="alert" className="text-tone-bad text-[13px]">
+              That didn’t go out: {deploy.error} Change what it says above and press Deploy again.
+            </p>
+          ) : null}
         </div>
       )}
     </CalmPage>

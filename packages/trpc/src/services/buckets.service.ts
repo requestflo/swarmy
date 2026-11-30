@@ -574,6 +574,18 @@ export async function createBucket(
   return summary;
 }
 
+/**
+ * The bucket called `name`, when one exists: a template run retried from its
+ * failed step reuses the bucket an earlier run of it made (DR-060) instead of
+ * failing on the name. Null when there is none (the caller creates it).
+ */
+export async function findBucketByName(ctx: OrgContext, name: string): Promise<{ id: string; name: string } | null> {
+  const store = await requireStore(ctx);
+  const listBody = await garageAdmin(ctx, store, { method: 'GET', path: '/bucket?list' });
+  const id = findBucketIdByAlias(parseJson<unknown>(listBody, 'bucket list'), name);
+  return id ? { id, name } : null;
+}
+
 /** Delete a bucket — refused while it still holds objects (clear guard first). */
 export async function deleteBucket(
   ctx: OrgContext,

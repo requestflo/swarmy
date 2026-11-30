@@ -1,4 +1,5 @@
 import type { ServiceDetail } from '@swarmy/core';
+import type { DemoStore } from '../types';
 
 /**
  * What the demo agent "saw" for a failing part (the task error, when the
@@ -39,14 +40,37 @@ export const SEEN: Readonly<Record<string, SeenPart>> = {
   },
 };
 
+/** A part a demo deploy made that keeps failing (a deploy named `…crash…`, blueprint-deploys.ts); `healed` once fixed. */
+type SeenLater = SeenPart & { healed?: boolean };
+const later = (s: DemoStore): Record<string, SeenLater> => (s.extra.demoSeen ??= {}) as Record<string, SeenLater>;
+
+/** Remember what the demo agent "saw" for a part a demo deploy made, so it is diagnosed like the seeded ones. */
+export function seeDemoFailure(s: DemoStore, serviceId: string, seen: SeenPart): void {
+  later(s)[serviceId] = { ...seen };
+}
+
+/** What the demo agent saw for this part, while it still fails (seeded, or made by a demo deploy). */
+export function seenFor(s: DemoStore, serviceId: string): SeenPart | undefined {
+  const l = later(s)[serviceId];
+  return SEEN[serviceId] ?? (l && !l.healed ? l : undefined);
+}
+
+/** Is this demo-deployed part still meant to fail (its fix not applied yet)? */
+export function stillFailing(s: DemoStore, serviceId: string): boolean {
+  const l = later(s)[serviceId];
+  return !!l && !l.healed;
+}
+
 /**
  * Called by the demo `services.update` (a write) once a part's memory limit
  * changed: a seeded part given more than its threshold runs all its copies
  * again, so the why-down card clears. Reads never change the store.
  */
-export function healIfFixed(sv: ServiceDetail, memoryBytes: number | undefined): void {
-  const seen = SEEN[sv.id];
+export function healIfFixed(sv: ServiceDetail, memoryBytes: number | undefined, s?: DemoStore): void {
+  const l = s ? later(s)[sv.id] : undefined;
+  const seen = SEEN[sv.id] ?? l;
   if (!seen || sv.status === 'running' || memoryBytes === undefined || memoryBytes <= seen.healAboveBytes) return;
+  if (l) l.healed = true;
   sv.status = 'running';
   sv.replicas = { ...sv.replicas, running: sv.replicas.desired };
 }
