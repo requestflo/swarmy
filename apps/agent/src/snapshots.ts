@@ -1,5 +1,6 @@
 import type { DockerClient } from '@swarmy/core/docker';
 import type { AgentConnection } from './connection';
+import { env } from './env';
 import { createHealthProber } from './health-probes';
 
 /** One health prober (and cache) per Docker client: folds `State.Health` into the snapshot. */
@@ -27,9 +28,20 @@ export async function sendContainerList(docker: DockerClient, conn: AgentConnect
  * listing yet, so it will see every change made before the call.
  */
 type ServiceState = Awaited<ReturnType<typeof collectServiceState>>;
-const lanes = new WeakMap<DockerClient, { running: Promise<unknown> | null; waiting: Promise<ServiceState> | null }>();
+type Snapshot = { state: ServiceState; sent: boolean };
+const lanes = new WeakMap<DockerClient, { running: Promise<unknown> | null; waiting: Promise<Snapshot> | null }>();
 
-function serviceSnapshot(docker: DockerClient, conn: AgentConnection): Promise<ServiceState> {
+/** A listing that hangs is given up after SWARMY_SNAPSHOT_TIMEOUT_MS, so it frees the lane. */
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  if (!(ms > 0)) return p;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`listing the services took longer than ${ms} ms`)), ms);
+  });
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
+}
+
+function serviceSnapshot(docker: DockerClient, conn: AgentConnection): Promise<Snapshot> {
   let lane = lanes.get(docker);
   if (!lane) lanes.set(docker, (lane = { running: null, waiting: null }));
   if (lane.waiting) return lane.waiting;
@@ -38,10 +50,10 @@ function serviceSnapshot(docker: DockerClient, conn: AgentConnection): Promise<S
     .catch(() => undefined)
     .then(() => {
       l.waiting = null;
-      const run = collectServiceState(docker).then((state) => {
-        conn.send('serviceState', state);
-        return state;
-      });
+      const run = withTimeout(collectServiceState(docker), env.SNAPSHOT_TIMEOUT_MS).then((state) => ({
+        state,
+        sent: conn.send('serviceState', state) !== false,
+      }));
       l.running = run;
       void run.catch(() => undefined).finally(() => {
         if (l.running === run) l.running = null;
@@ -82,16 +94,16 @@ export class UnconfirmedError extends Error {
  * controller still holds the old labels (BR-008).
  */
 export async function confirmServiceState(docker: DockerClient, conn: AgentConnection): Promise<void> {
-  let state: ServiceState;
+  let snap: Snapshot;
   try {
-    state = await serviceSnapshot(docker, conn);
+    snap = await serviceSnapshot(docker, conn);
   } catch (e) {
     throw new UnconfirmedError(`the change was made, but the services could not be listed: ${e instanceof Error ? e.message : String(e)}`);
   }
-  if (!state.isManager) {
-    throw new UnconfirmedError(`the change was made, but this node is not an active swarm manager (${state.swarmState}), so the controller could not be shown it`);
+  if (!snap.state.isManager) {
+    throw new UnconfirmedError(`the change was made, but this node is not an active swarm manager (${snap.state.swarmState}), so the controller could not be shown it`);
   }
-  if (!conn.connected) throw new UnconfirmedError('the change was made, but the connection to the controller closed');
+  if (!snap.sent) throw new UnconfirmedError('the change was made, but the connection to the controller closed before it was shown it');
 }
 
 /** Live swarm node inventory (manager-only) — Docker-truth for node role/status/labels. */

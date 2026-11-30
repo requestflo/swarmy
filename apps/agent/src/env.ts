@@ -72,6 +72,9 @@ export const env = {
   // Hard per-session output cap (bytes) — `yes`-bomb / runaway-output guard.
   // 0 disables the cap. Default 64 MiB.
   TERM_MAX_OUTPUT_BYTES: Number(process.env.SWARMY_TERM_MAX_OUTPUT_BYTES ?? 64 * 1024 * 1024),
+  // How long one service snapshot may take before it is given up, so a hung
+  // Docker call can't stall every later snapshot (BR-005, BR-100). Default 20 s.
+  SNAPSHOT_TIMEOUT_MS: Number(process.env.SWARMY_SNAPSHOT_TIMEOUT_MS ?? 20_000),
   // Downloading a file or folder out of a volume backup (`snapshotDump`) is on
   // by default: it reads only the restic repo, with credentials the controller
   // sends per stream. SWARMY_ALLOW_SNAPSHOT_DOWNLOAD=false vetoes it on this box.

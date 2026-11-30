@@ -35,8 +35,16 @@ function manager(over: Partial<Record<string, unknown>> = {}) {
 
 function capture() {
   const sent: Array<{ type: string; payload: Record<string, unknown> }> = [];
-  const conn = { connected: true, send: (type: string, payload: Record<string, unknown>) => sent.push({ type, payload }) } as unknown as AgentConnection;
-  return { sent, conn };
+  // `dropState`: the socket drops the snapshot frame, then a redial carries the result.
+  const state = { dropState: false };
+  const conn = {
+    send(type: string, payload: Record<string, unknown>) {
+      if (state.dropState && type === 'serviceState') return false;
+      sent.push({ type, payload });
+      return true;
+    },
+  } as unknown as AgentConnection;
+  return { sent, conn, state };
 }
 
 const relabel = {
@@ -56,6 +64,7 @@ describe('updateServiceLabels', () => {
 
     const done = result(sent);
     expect(sent[done]!.payload.status).toBe('succeeded');
+    expect((sent[done]!.payload.result as { confirmed?: boolean }).confirmed).toBe(true);
     const states = sent.map((m, i) => [m, i] as const).filter(([m]) => m.type === 'serviceState');
     expect(states).toHaveLength(1);
     expect(states[0]![1]).toBeLessThan(done);
@@ -123,6 +132,24 @@ describe('updateServiceLabels', () => {
     expect(lists).toBe(2);
   });
 
+  it('a hung listing is given up, so later snapshots still run', async () => {
+    const { env } = await import('./env');
+    const saved = env.SNAPSHOT_TIMEOUT_MS;
+    env.SNAPSHOT_TIMEOUT_MS = 20;
+    try {
+      const m = manager();
+      let calls = 0;
+      const d = m.docker as unknown as Record<string, unknown>;
+      d.listServices = () => (++calls === 1 ? new Promise(() => {}) : Promise.resolve([]));
+      const { sent, conn } = capture();
+      await sendServiceState(m.docker, conn); // hangs, then times out
+      await sendServiceState(m.docker, conn);
+      expect(sent.filter((x) => x.type === 'serviceState')).toHaveLength(1);
+    } finally {
+      env.SNAPSHOT_TIMEOUT_MS = saved;
+    }
+  });
+
   it('without confirm, answers first and pushes the inventory after (reconcile workers)', async () => {
     const { sent, conn } = capture();
     const plain = { ...relabel, payload: { ...(relabel as { payload: object }).payload, confirm: undefined } } as unknown as ControllerEnvelope;
@@ -146,9 +173,9 @@ describe('updateServiceLabels', () => {
     expect((sent[result(sent)]!.payload.error as { code: string }).code).toBe('E_UNCONFIRMED');
   });
 
-  it('fails with E_UNCONFIRMED when the controller connection closed', async () => {
-    const { sent, conn } = capture();
-    (conn as unknown as { connected: boolean }).connected = false;
+  it('fails with E_UNCONFIRMED when the snapshot frame was dropped by a closing socket', async () => {
+    const { sent, conn, state } = capture();
+    state.dropState = true;
     await handleCommand(manager().docker, conn, relabel);
     expect((sent[result(sent)]!.payload.error as { code: string }).code).toBe('E_UNCONFIRMED');
   });

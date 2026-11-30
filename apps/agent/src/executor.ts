@@ -158,6 +158,7 @@ export async function handleCommand(
           // fail (BR-008).
           await confirmServiceState(docker, conn);
           confirmed = true;
+          return { serviceId, confirmed: true };
         }
         return { serviceId };
       });
