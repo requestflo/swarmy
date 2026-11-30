@@ -13,9 +13,10 @@ import { fixTech, tailAtSummary, whyDownEyebrow, whyDownTone } from './why-down-
  * the page's coral button, with Retry or Put back beside it. Read from what
  * Docker knows, so it works on a fresh install with no logs or AI set up.
  */
-export function AppWhyDown({ app }: { app: AppItem }): React.JSX.Element | null {
+export function AppWhyDown({ app, fallback }: { app: AppItem; fallback: React.ReactNode }): React.JSX.Element {
   const q = useAppDiagnosis(app.name);
-  const actions = useWhyDownActions();
+  const cause = q.data ? `${q.data.part.id}:${q.data.rule}:${q.data.fix.kind}` : '';
+  const actions = useWhyDownActions(app.name, cause);
 
   if (q.isPending) return <CardSkeleton lines={3} />;
   // A failed refetch keeps showing the last answer; the error card is for no answer at all.
@@ -32,8 +33,8 @@ export function AppWhyDown({ app }: { app: AppItem }): React.JSX.Element | null 
     );
   }
   const d = q.data;
-  // It came back between the inventory and this read: nothing to fix.
-  if (!d) return null;
+  // Nothing failing by the time it looked (it may have come back): never an empty space.
+  if (!d) return <>{fallback}</>;
 
   const tail = d.logTail.length ? <LogTail lines={d.logTail} /> : null;
   return (

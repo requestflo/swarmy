@@ -112,13 +112,35 @@ const PULL_FAILED =
 /** The container was created and failed to START (OCI runtime, exec): the image is there. */
 const START_FAILED = /starting container failed|OCI runtime|exec format error|exec: "/i;
 
-export type PullFailure = 'rate-limit' | 'missing';
+/**
+ * `rate-limit`: Docker Hub refused an anonymous pull (a Hub login fixes it).
+ * `registry-error`: a registry or the pull-through cache answered with an
+ * error (it usually passes; retry). `missing`: the image or tag isn't there,
+ * or there is no login for it.
+ */
+export type PullFailure = 'rate-limit' | 'registry-error' | 'missing';
 
-/** A task error that means the image couldn't be downloaded (`explainImagePullError` already ran). */
-export function pullFailure(err: string | undefined): PullFailure | null {
+const HUB_HOSTS = new Set(['docker.io', 'index.docker.io', 'registry-1.docker.io']);
+
+/** An image from Docker Hub: no registry host in its name, or a Hub host. */
+export function isDockerHubImage(image: string): boolean {
+  const first = image.split('/')[0] ?? '';
+  const hasHost = image.includes('/') && (first.includes('.') || first.includes(':') || first === 'localhost');
+  return !hasHost || HUB_HOSTS.has(first);
+}
+
+/**
+ * A task error that means the image couldn't be downloaded
+ * (`explainImagePullError` already ran). Only a Docker Hub image can be
+ * rate-limited by Docker Hub; any other refusal or 5xx is a registry error.
+ */
+export function pullFailure(err: string | undefined, image = ''): PullFailure | null {
   if (!err) return null;
-  if (err.startsWith(HUB_RATE_LIMIT_CAUSE) || err.startsWith(CACHE_FAILURE_CAUSE)) return 'rate-limit';
+  const hub = isDockerHubImage(image);
+  if (err.startsWith(HUB_RATE_LIMIT_CAUSE)) return hub ? 'rate-limit' : 'registry-error';
+  if (err.startsWith(CACHE_FAILURE_CAUSE)) return 'registry-error';
   if (START_FAILED.test(err)) return null;
+  if (/toomanyrequests/i.test(err)) return hub ? 'rate-limit' : 'registry-error';
   return PULL_FAILED.test(err) ? 'missing' : null;
 }
 

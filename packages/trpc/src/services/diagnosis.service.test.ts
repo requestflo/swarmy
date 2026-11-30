@@ -188,7 +188,8 @@ describe('diagnoseAppDown — reads only what Docker already knows (BR-106, BR-1
 
   it('says what the health check runs from the live spec when no copy is up', async () => {
     const { ctx } = mockCtx({
-      services: [crashing('shop_web', 'task: non-zero exit (137)')],
+      // Swarm's own health kill; a plain exit 137 would read as memory.
+      services: [crashing('shop_web', 'unhealthy container')],
       inspect: {
         shop_web: {
           Spec: {

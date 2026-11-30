@@ -211,7 +211,7 @@ describe('failureRunStart — when the current run of failures began (DR-059)', 
     Slot: slot,
     CreatedAt: iso(createdAgo),
     DesiredState: state === 'running' ? 'running' : 'shutdown',
-    Status: { State: state, Timestamp: iso(atAgo) },
+    Status: { State: state, Timestamp: iso(atAgo), ContainerStatus: { ContainerID: `c-${slot}-${atAgo}` } },
   });
 
   test('nothing failing → undefined', () => {
@@ -232,6 +232,17 @@ describe('failureRunStart — when the current run of failures began (DR-059)', 
       t('failed', 21 * MIN, 20 * MIN),
     ];
     expect(failureRunStart(tasks, NOW)).toBe(NOW - 29 * MIN);
+  });
+
+  test('a task shut down while still pending never ran, so the start stays unknown', () => {
+    const neverRan = { Slot: 1, CreatedAt: iso(300 * MIN), DesiredState: 'shutdown', Status: { State: 'shutdown', Timestamp: iso(30 * MIN) } };
+    expect(failureRunStart([neverRan, t('failed', 30 * MIN, 29 * MIN)], NOW)).toBeUndefined();
+  });
+
+  test('how long a task must stay up is a named setting (BR-100)', () => {
+    const tasks = [t('shutdown', 31 * MIN, 30 * MIN), t('failed', 30 * MIN, 29 * MIN)];
+    expect(failureRunStart(tasks, NOW)).toBe(NOW - 29 * MIN);
+    expect(failureRunStart(tasks, NOW, 5 * MIN)).toBeUndefined();
   });
 
   test('one copy fine, another failing: the failing copy’s run counts', () => {

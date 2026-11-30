@@ -126,10 +126,21 @@ describe('diagnoseApp — failing right after a release → put the previous one
 });
 
 describe('diagnoseApp — an image that can’t be pulled → the pull error explained', () => {
-  it('sends a rate limit to the registry login', () => {
-    const d = run([down('web', { lastError: explainImagePullError('toomanyrequests: You have reached your pull rate limit') })])!;
+  it('sends a Docker Hub rate limit to the registry login', () => {
+    const limited = explainImagePullError('toomanyrequests: You have reached your pull rate limit');
+    const d = run([down('web', { image: 'acme/web:2.0.0', lastError: limited })])!;
     expect(d.rule).toBe('image-pull');
     expect(d.fix).toEqual({ kind: 'open', place: 'registry', serviceId: 'svc-web', label: 'Add a Docker Hub login' });
+  });
+
+  it('a registry or cache error from another registry says retry, not a Hub login', () => {
+    const err = explainImagePullError('received unexpected HTTP status: 503 Service Unavailable');
+    const d = run([down('web', { lastError: err })])!; // ghcr.io/acme/web:2.0.0
+    expect(d.headline).toBe('web can’t download its image right now.');
+    expect(d.cause).toBe('The registry for ghcr.io/acme/web:2.0.0 answered with an error. It usually passes, so try again.');
+    expect(d.fix.kind).toBe('retry');
+    const hubLimitOnGhcr = run([down('web', { lastError: explainImagePullError('toomanyrequests: slow down') })])!;
+    expect(hubLimitOnGhcr.fix.kind).toBe('retry');
   });
 
   it('puts back the image that worked when the new one doesn’t exist', () => {
@@ -243,12 +254,28 @@ describe('diagnoseApp — review fixes (DR-059)', () => {
 describe('diagnoseApp — exit 137 on a part with a health check (DR-059)', () => {
   const check = ['CMD', 'curl', '-f', 'http://localhost:3000/health'];
 
-  it('blames the check, not memory, when nothing says memory', () => {
+  it('a plain exit 137 is still memory: having a check doesn’t mean the check failed', () => {
     const d = run([down('web', { lastError: 'task: non-zero exit (137)', memoryLimitBytes: 256 * MB, healthcheckTest: check })])!;
+    expect(d.rule).toBe('memory');
+    expect(d.fix.kind).toBe('memory');
+  });
+
+  it('Swarm’s own health kill (“unhealthy container”) is the check, with what it runs from the spec', () => {
+    const d = run([down('web', { lastError: 'unhealthy container', memoryLimitBytes: 256 * MB, healthcheckTest: check })])!;
     expect(d.rule).toBe('healthcheck');
-    expect(d.headline).toBe('web keeps being stopped, most likely by its health check.');
-    expect(d.cause).toBe('Docker stopped it (exit 137). Its health check runs “curl -f http://localhost:3000/health”, and Swarm stops a copy whose check keeps failing. Nothing it printed mentions memory.');
-    expect(d.fix.kind).toBe('retry');
+    expect(d.cause).toBe('The check runs “curl -f http://localhost:3000/health” and keeps failing, so Swarm keeps replacing it.');
+  });
+
+  it('failing probes on a copy are the check, even with exit 137', () => {
+    const health = { status: 'starting' as const, failingStreak: 2, test: check, lastFailure: { exitCode: 7 } };
+    const d = run([down('web', { lastError: 'task: non-zero exit (137)', memoryLimitBytes: 256 * MB, health })])!;
+    expect(d.rule).toBe('healthcheck');
+  });
+
+  it('an old out-of-memory line above the last lines doesn’t beat the current cause', () => {
+    const tail = ['FATAL ERROR: JavaScript heap out of memory', ...Array.from({ length: 10 }, (_, i) => `GET / 200 ${i}ms`)];
+    const d = run([down('web', { lastError: 'task: non-zero exit (1)', memoryLimitBytes: 256 * MB, logTail: tail })])!;
+    expect(d.rule).toBe('crash');
   });
 
   it('still says memory when the logs do', () => {

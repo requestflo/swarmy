@@ -31,8 +31,6 @@ import { liveServiceSpec } from './service-patch';
  * is still diagnosed from what is known. No AI model is used (BR-111).
  */
 
-const RELEASES_READ = 10;
-
 function shortName(name: string, stack: string): string {
   return name.startsWith(`${stack}_`) ? name.slice(stack.length + 1) : name;
 }
@@ -149,7 +147,7 @@ export async function diagnoseAppDown(
   const node = await resolveManagerNode(ctx).catch(() => null);
   const [parts, releases] = await Promise.all([
     Promise.all(inv.map((s, i) => (toRead.has(s.id) ? readPart(ctx, node?.id ?? null, s, bases[i]!, settings) : bases[i]!))),
-    listReleases(ctx, { stackName: input.stack, limit: RELEASES_READ }).catch(() => []),
+    listReleases(ctx, { stackName: input.stack, limit: settings.releasesRead }).catch(() => []),
   ]);
   return diagnoseApp({ stack: input.stack, parts, releases, now: Date.now(), settings });
 }

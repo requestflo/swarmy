@@ -14,6 +14,11 @@ export function whyDownTone(d: Pick<AppDiagnosis, 'state'>): Tone {
   return d.state === 'down' ? 'bad' : 'warn';
 }
 
+/** With no diagnosis while the app needs you: the resilience gap if there is one, else "Needs you". */
+export function whyDownFallback(problems: readonly unknown[] | undefined): 'resilience' | 'needs-you' {
+  return problems && problems.length > 0 ? 'resilience' : 'needs-you';
+}
+
 /** The last lines lead at Summary when they are all swarmy has; otherwise they wait for Controls. */
 export function tailAtSummary(d: Pick<AppDiagnosis, 'rule' | 'quote' | 'logTail'>): boolean {
   if (d.logTail.length === 0) return false;

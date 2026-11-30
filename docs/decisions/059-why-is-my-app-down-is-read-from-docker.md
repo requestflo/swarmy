@@ -46,13 +46,20 @@ audited; DR-036, attribute-based policy).
 
 - The diagnosis is composed on every read and never stored (DR-005). Rules first: killed for
   memory, a missing variable, an image that can't be pulled, a failing health check, a crash,
-  a deploy just before the failures began, and "can't see why yet" with the last lines.
+  a deploy just before the failures began, and "can't see why yet" with the last lines. A
+  plain exit 137 is read as the memory limit unless the health check is failing (Swarm's own
+  health kill says "unhealthy container", or the copy's probes are failing). Docker's own
+  out-of-memory flag isn't in the agent's container snapshot yet, so it isn't used. Causes
+  in the part's output are read only from its last few lines, so an older copy's lines don't
+  win. Only a Docker Hub image can be rate-limited by Docker Hub. Any other registry or cache
+  error says to try again, and doesn't offer a Docker Hub login.
 - A variable's value never leaves the controller: the rules see only variable names
   (BR-010).
 - A deploy is blamed only when it went out shortly before the current run of failures began.
   The agent reports that start as `failingSince`, a new optional field, as BR-011 (the protocol
   only grows) allows. For each copy, it is the first failure after the newest task that ran
-  fine (stayed up at least a minute and didn't fail). Swarm keeps only about five tasks per
+  fine: it had a container, stayed up at least a minute and didn't fail. A task shut down
+  while it was still waiting or downloading never ran, so it doesn't count. Swarm keeps only about five tasks per
   copy. So when a copy has failed for longer than that history reaches, the start is unknown
   and the agent sends nothing. Then, and with an older agent, no deploy is blamed. When the
   start is known, the release that was live then is the one in question. "Put back" offers only
@@ -61,12 +68,19 @@ audited; DR-036, attribute-based policy).
   doesn't say whether it was healthy.
 - **The thresholds stay code defaults for now, on purpose.** BR-100 (durations and thresholds
   are named settings with a default) asks for each to be a named setting. Each threshold is
-  named, with its default, in one place: `DEFAULT_DIAGNOSIS_SETTINGS` in `@swarmy/core`. The
-  thresholds are how recent a deploy counts as the suspect, how much more memory to suggest
-  and its ceiling, how many lines to read, which last lines can name a missing variable, how
-  long to wait for them, and how long the controller keeps a part's reads for other viewers
-  (10 seconds). How long a task must stay up to count as having run fine (a minute) is a named
-  constant in the agent's shared code (`HEALTHY_RUN_MS`). The gatherer already takes them as an input. They are not yet
+  named, with its default, in one place: `DEFAULT_DIAGNOSIS_SETTINGS` in
+  `packages/core/src/diagnosis-settings.ts`. The thresholds are:
+  - how recent a deploy counts as the suspect
+  - how long a task must stay up to count as having run fine
+  - how much more memory to suggest, and its ceiling
+  - how many lines to read, and how many of the last ones can name a cause
+  - how many parts and releases to read
+  - how long to wait for the lines
+  - how long the controller keeps a part's reads for other viewers
+  - how often the dashboard asks again
+
+  The task summary, the rules, the controller and the dashboard all read that one object. The
+  gatherer already takes it as an input. They are not yet
   something a team can change. That needs an owner (the org), and the same value in the
   dashboard, swarmy.yaml, REST and Terraform with audited changes (BR-101). This first version
   doesn't build that, because nobody can yet tell which of these numbers a team will want to

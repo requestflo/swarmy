@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'bun:test';
 import type { ReleaseView } from '@swarmy/core';
-import { fixTech, memoryUpdate, tailAtSummary, variableKind, whyDownEyebrow, whyDownTone } from './why-down-model';
+import { fixTech, memoryUpdate, tailAtSummary, variableKind, whyDownEyebrow, whyDownFallback, whyDownTone } from './why-down-model';
+
+describe('why-down card with no diagnosis (BR-106, never stuck)', () => {
+  it('falls back to the resilience gap, else to “Needs you”, never to nothing', () => {
+    expect(whyDownFallback([{ title: 'one server' }])).toBe('resilience');
+    expect(whyDownFallback([])).toBe('needs-you');
+    expect(whyDownFallback(undefined)).toBe('needs-you');
+  });
+});
 
 const MB = 1024 ** 2;
 const REL: ReleaseView = {

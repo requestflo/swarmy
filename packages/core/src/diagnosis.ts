@@ -23,40 +23,13 @@ import {
   pullFailure,
 } from './diagnosis-signals';
 import type { InvServiceStatus } from './inventory';
+import { DEFAULT_DIAGNOSIS_SETTINGS, type DiagnosisSettings } from './diagnosis-settings';
 import { releaseLabel } from './release-label';
 import type { ReleaseView } from './views';
 
-// ── settings (BR-100: every threshold is named, with a default) ─────────────
+// ── settings: one named place, `diagnosis-settings.ts` (BR-100) ──────────────
 
-export interface DiagnosisSettings {
-  /** A deploy this many minutes or less before the failures began is the suspect. */
-  releaseSuspectMinutes: number;
-  /** "Give it more memory" multiplies the current limit by this. */
-  memoryRaiseFactor: number;
-  /** Never suggest a memory limit above this, per copy (bytes). */
-  memoryCeilingBytes: number;
-  /** Lines of the failing part's output read and shown. */
-  logTailLines: number;
-  /** Failing parts read in detail per app (the rest are counted, not read). */
-  maxPartsRead: number;
-  /** How long the controller waits for a part's last lines (ms). */
-  logReadTimeoutMs: number;
-  /** A missing variable is read only from this many last lines (the ones just before it stopped). */
-  missingVariableLines: number;
-  /** How long the controller keeps a part's inspect and last lines for other viewers (ms). */
-  readCacheMs: number;
-}
-
-export const DEFAULT_DIAGNOSIS_SETTINGS: Readonly<DiagnosisSettings> = {
-  releaseSuspectMinutes: 30,
-  memoryRaiseFactor: 2,
-  memoryCeilingBytes: 16 * 1024 ** 3,
-  logTailLines: 40,
-  maxPartsRead: 3,
-  logReadTimeoutMs: 4_000,
-  missingVariableLines: 8,
-  readCacheMs: 10_000,
-};
+export { DEFAULT_DIAGNOSIS_SETTINGS, type DiagnosisSettings } from './diagnosis-settings';
 
 // ── input: what the gatherer (or the demo) knows ────────────────────────────
 
@@ -73,7 +46,10 @@ export interface DiagnosisPart {
   /** The Swarm task's last error (already through `explainImagePullError`). */
   lastError?: string;
   lastErrorAt?: number;
-  /** When this run of failures began (the oldest failed task Swarm keeps); undefined from an older agent. */
+  /**
+   * When the current run of failures began (`failureRunStart`: the first failure after the newest
+   * task that ran fine). Undefined when that start is past Swarm's task history, or from an older agent.
+   */
   failingSince?: number;
   /** Failed tasks in the agent's recent window (10 min). */
   recentFailures?: number;
@@ -209,12 +185,13 @@ interface Suspect {
 
 /**
  * Which deploy the failures follow, and what to put back (DR-059). `since` is
- * when this run of failures began (the oldest failed task Swarm keeps). The
- * release live at that moment is the one in question: a deploy made DURING
- * the failures is never the suspect, and the put-back is older than the
- * release live when they began, so it can't be one that was already failing.
- * Without `since` (an older agent) no deploy is the suspect; put back is only
- * offered beside the other ways forward.
+ * when the current run of failures began (`failureRunStart`: the first
+ * failure after the newest task that ran fine). The release live at that
+ * moment is the one in question: a deploy made DURING the failures is never
+ * the suspect, and the put-back is older than the release live when they
+ * began. Without `since` (the start is past Swarm's short task history, or
+ * an older agent) no deploy is the suspect; put back is only offered beside
+ * the other ways forward.
  */
 function releaseSuspect(releases: ReleaseView[], since: number | undefined, now: number, s: DiagnosisSettings): Suspect | null {
   const head = releases[0];
@@ -254,58 +231,61 @@ function find(p: DiagnosisPart, rel: Suspect | null, s: DiagnosisSettings): Find
     ...(p.recentFailures ? [`${plural(p.recentFailures, 'failed start')} in 10 min`] : []),
   ];
 
-  const pull = pullFailure(err);
+  const pull = pullFailure(err, p.image);
+  if (pull === 'rate-limit') {
+    return {
+      rule: 'image-pull',
+      headline: `${p.short} can’t download its image.`,
+      cause: 'Docker Hub is refusing the download: it caps downloads from servers that aren’t signed in. A Docker Hub login fixes it for every app.',
+      quote: err ?? null,
+      fix: { kind: 'open', place: 'registry', serviceId: p.id, label: 'Add a Docker Hub login' },
+      rollbackLeads: false,
+      evidence: [...base, `rule: image-pull (rate limit) · ${p.image}`],
+    };
+  }
+  if (pull === 'registry-error') {
+    return {
+      rule: 'image-pull',
+      headline: `${p.short} can’t download its image right now.`,
+      cause: `The registry for ${p.image} answered with an error. It usually passes, so try again.`,
+      quote: err ?? null,
+      fix: null,
+      rollbackLeads: false,
+      evidence: [...base, `rule: image-pull (registry error) · ${p.image}`],
+    };
+  }
   if (pull) {
-    return pull === 'rate-limit'
-      ? {
-          rule: 'image-pull',
-          headline: `${p.short} can’t download its image.`,
-          cause: 'Docker Hub is refusing the download: it caps downloads from servers that aren’t signed in. A Docker Hub login fixes it for every app.',
-          quote: err ?? null,
-          fix: { kind: 'open', place: 'registry', serviceId: p.id, label: 'Add a Docker Hub login' },
-          rollbackLeads: false,
-          evidence: [...base, `rule: image-pull (rate limit) · ${p.image}`],
-        }
-      : {
-          rule: 'image-pull',
-          headline: `${p.short} can’t download its image.`,
-          cause: `The server can’t fetch ${p.image}: the image or its tag doesn’t exist, or swarmy has no login for its registry.`,
-          quote: err ?? null,
-          fix: rel?.putBack ? null : { kind: 'open', place: 'part-settings', serviceId: p.id, label: 'Change the image' },
-          rollbackLeads: true,
-          evidence: [...base, `rule: image-pull · ${p.image}`],
-        };
+    return {
+      rule: 'image-pull',
+      headline: `${p.short} can’t download its image.`,
+      cause: `The server can’t fetch ${p.image}: the image or its tag doesn’t exist, or swarmy has no login for its registry.`,
+      quote: err ?? null,
+      fix: rel?.putBack ? null : { kind: 'open', place: 'part-settings', serviceId: p.id, label: 'Change the image' },
+      rollbackLeads: true,
+      evidence: [...base, `rule: image-pull · ${p.image}`],
+    };
   }
 
-  // Memory first: a part killed for memory often prints warnings about other things on the way down.
-  const memLine = memoryLine(lines);
+  // A cause is read only from the last lines, the ones just before it stopped: the
+  // tail can hold an older copy's output, and an old line must not beat the current cause.
+  const recent = lines.slice(-s.causeLines);
+  const memLine = memoryLine(recent);
   const strongMemory = !!memLine || errorSaysMemory(err);
   const health = p.health;
+  // Swarm's own health kill says "unhealthy container"; failing probes say it too.
   const healthFailing =
-    (!!health && health.status === 'unhealthy') || (!!err && /unhealthy/i.test(err));
+    (!!health && (health.status === 'unhealthy' || (health.failingStreak > 0 && !!health.lastFailure))) ||
+    (!!err && /unhealthy/i.test(err));
   // The check from the running copy, else from the live spec (nothing running has no probes).
   const cmd = healthCommand(health?.test ?? p.healthcheckTest ?? null);
-  // A plain exit 137 on a part with a health check is more often the check than memory.
-  const killed = exit === KILLED_EXIT_CODE;
-  if (strongMemory || (killed && !healthFailing && !cmd)) {
+  // Memory first: a plain exit 137 is the memory limit unless the health check is failing.
+  if (strongMemory || (exit === KILLED_EXIT_CODE && !healthFailing)) {
     return memoryFinding(p, memLine, exit, base, s);
   }
 
-  // Only the last few lines, the ones just before it stopped (warnings are skipped by the reader).
-  const missing = missingVariable(lines.slice(-s.missingVariableLines), p.envKeys ?? []);
+  // Warnings are skipped by the reader.
+  const missing = missingVariable(recent, p.envKeys ?? []);
   if (missing) return missingFinding(p, missing, base);
-
-  if (!healthFailing && killed && cmd) {
-    return {
-      rule: 'healthcheck',
-      headline: `${p.short} keeps being stopped, most likely by its health check.`,
-      cause: `Docker stopped it (exit 137). Its health check runs ${quoteWords(cmd, 120)}, and Swarm stops a copy whose check keeps failing. Nothing it printed mentions memory.${suspect ? ' It began after the last deploy.' : ''}`,
-      quote: null,
-      fix: null,
-      rollbackLeads: suspect,
-      evidence: [...base, `rule: healthcheck (exit 137, check on the spec) · ${cmd}`],
-    };
-  }
 
   if (healthFailing) {
     const got = health?.lastFailure;
@@ -325,7 +305,7 @@ function find(p: DiagnosisPart, rel: Suspect | null, s: DiagnosisSettings): Find
   }
 
   if (exit !== null && exit !== 0) {
-    const said = errorLine(lines);
+    const said = errorLine(recent);
     return {
       rule: 'crash',
       headline: `${p.short} keeps stopping with exit code ${exit}.`,
@@ -342,7 +322,7 @@ function find(p: DiagnosisPart, rel: Suspect | null, s: DiagnosisSettings): Find
       rule: 'release',
       headline: `${p.short} started failing right after the last deploy.`,
       cause: `${releaseLabel(rel.head)} went out ${spanWords(rel.since - Date.parse(rel.head.createdAt))} before it began failing${rel.putBack ? `, and ${releaseLabel(rel.putBack)} ran fine before it` : ''}.`,
-      quote: errorLine(lines),
+      quote: errorLine(recent),
       fix: null,
       rollbackLeads: true,
       evidence: [...base, `rule: release · ${rel.head.id}`],
@@ -353,7 +333,7 @@ function find(p: DiagnosisPart, rel: Suspect | null, s: DiagnosisSettings): Find
     rule: 'unknown',
     headline: `${p.short} won’t stay up, and swarmy can’t see why yet.`,
     cause: `${err ? `Docker says ${quoteWords(err)}.` : 'Docker gives no reason.'} ${lines.length ? 'Here is what it printed last.' : 'It printed nothing swarmy could read.'}`,
-    quote: errorLine(lines),
+    quote: errorLine(recent),
     fix: null,
     rollbackLeads: false,
     evidence: [...base, 'rule: unknown'],

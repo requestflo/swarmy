@@ -1,5 +1,6 @@
 import type { ContainerInfo, SwarmServiceInfo } from './protocol';
 import { explainImagePullError } from './pull-errors';
+import { DEFAULT_DIAGNOSIS_SETTINGS } from './diagnosis-settings';
 
 /**
  * Pure projection of live Docker state into the swarmy hierarchy + link graph.
@@ -201,7 +202,7 @@ export interface TaskLike {
     Timestamp?: string;
     Err?: string;
     Message?: string;
-    ContainerStatus?: { ExitCode?: number };
+    ContainerStatus?: { ContainerID?: string; ExitCode?: number };
   };
 }
 
@@ -209,21 +210,25 @@ const STARTING_STATES = new Set(['new', 'allocated', 'assigned', 'accepted', 'pr
 
 /** States of a task that is running, or that ended without failing (stopped by Swarm, or exited 0). */
 const RAN_CLEAN_STATES = new Set(['running', 'shutdown', 'complete']);
-/** A task counts as having run fine only if it stayed up at least this long (a crash-loop blip doesn't). */
-export const HEALTHY_RUN_MS = 60_000;
 
 /**
  * When the CURRENT run of failures began, per copy (Swarm's task slot, or
  * node for a global service): the first failed/rejected task after the
- * newest task in that slot that ran fine (stayed up {@link HEALTHY_RUN_MS}
- * and did not fail); the earliest such start across failing copies.
+ * newest task in that slot that ran fine: it had a container, stayed up at
+ * least `healthyRunMs` (DEFAULT_DIAGNOSIS_SETTINGS) and did not fail. A task
+ * shut down while still pending or pulling never ran, so it doesn't count.
+ * The earliest such start across failing copies.
  * Undefined when nothing is failing, or when a failing copy's history
  * (Swarm keeps about 5 tasks per copy) holds no task that ran fine, because
  * then the run began before what Swarm remembers and its start is unknown.
  * Pure. Read by "why is my app down?" to tell a deploy that started the
  * failures from one made during them (DR-059).
  */
-export function failureRunStart(tasks: TaskLike[], now: number = Date.now()): number | undefined {
+export function failureRunStart(
+  tasks: TaskLike[],
+  now: number = Date.now(),
+  healthyRunMs: number = DEFAULT_DIAGNOSIS_SETTINGS.healthyRunMs,
+): number | undefined {
   const at = (t: TaskLike): number => Date.parse(t.Status?.Timestamp ?? '') || 0;
   const bySlot = new Map<string, TaskLike[]>();
   for (const t of tasks) {
@@ -237,9 +242,11 @@ export function failureRunStart(tasks: TaskLike[], now: number = Date.now()): nu
       const state = t.Status?.State ?? '';
       const created = Date.parse(t.CreatedAt ?? '') || 0;
       if (!RAN_CLEAN_STATES.has(state) || !created || !at(t)) continue;
+      // It ran only if Docker made a container for it (a running task has one too).
+      if (!t.Status?.ContainerStatus?.ContainerID) continue;
       // A running copy is fine up to now; a stopped one up to when it stopped.
       const until = state === 'running' ? now : at(t);
-      if (until - created >= HEALTHY_RUN_MS && (goodAt === undefined || until > goodAt)) goodAt = until;
+      if (until - created >= healthyRunMs && (goodAt === undefined || until > goodAt)) goodAt = until;
     }
     const failures = slot
       .filter((t) => (t.Status?.State === 'failed' || t.Status?.State === 'rejected') && at(t) > (goodAt ?? 0))

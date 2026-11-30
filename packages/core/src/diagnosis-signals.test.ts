@@ -5,9 +5,27 @@ import {
   healthCommand,
   memoryLine,
   missingVariable,
+  isDockerHubImage,
   pullFailure,
   tailLines,
 } from './diagnosis-signals';
+
+describe('third review: which registry an image comes from (DR-059)', () => {
+  it('knows a Docker Hub image', () => {
+    expect(isDockerHubImage('nginx:1.27')).toBe(true);
+    expect(isDockerHubImage('acme/web:2')).toBe(true);
+    expect(isDockerHubImage('docker.io/acme/web:2')).toBe(true);
+    expect(isDockerHubImage('ghcr.io/acme/web:2')).toBe(false);
+    expect(isDockerHubImage('localhost:5000/web:2')).toBe(false);
+  });
+
+  it('a Hub rate limit only on a Hub image; any other registry or cache 5xx is a registry error', () => {
+    const limit = explainImagePullError('toomanyrequests: You have reached your pull rate limit');
+    expect(pullFailure(limit, 'nginx:1.27')).toBe('rate-limit');
+    expect(pullFailure(limit, 'ghcr.io/acme/web:2')).toBe('registry-error');
+    expect(pullFailure(explainImagePullError('received unexpected HTTP status: 503 Service Unavailable'), 'nginx:1')).toBe('registry-error');
+  });
+});
 import { explainImagePullError } from './pull-errors';
 
 describe('exitCodeOf — the exit code in a task error (BR-106)', () => {
