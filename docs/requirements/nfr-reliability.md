@@ -40,16 +40,16 @@ Quality targets under ISO/IEC 25010:2023 "Reliability". Every number is already 
 ## NFR-015 · Controller failover
 
 - Status: Proposed
-- Revision: 1
-- Target: About 70 s after its node dies
+- Revision: 2
+- Target: About the lease length plus 10 s after its node dies: 70 s at the default lease; `SWARMY_CONTROLLER_LEASE_TTL_MS` moves it either way (DR-041)
 - Checked by: Fence-drill test; partition drill unrun
 
 ## NFR-016 · Single-writer fence
 
 - Status: Proposed
-- Revision: 1
-- Target: Lease renews every 10 s; a holder that can't renew stops writing at 52 s (the plan said 30 s)
-- Checked by: Lease test; open decision DR-041
+- Revision: 2
+- Target: By default the lease renews every 10 s and a holder that can't renew stops writing at 52 s; `SWARMY_CONTROLLER_LEASE_TTL_MS` changes both in proportion (DR-041)
+- Checked by: `apps/api/src/controller-store/lease.test.ts`
 
 ## NFR-017 · Mesh control-plane move
 

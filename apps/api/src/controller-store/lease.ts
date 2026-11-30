@@ -35,6 +35,56 @@ export const LEASE_RETRY_MS = 2_000;
 /** How far before its TTL the holder fences itself. */
 export const LEASE_FENCE_MARGIN_MS = 8_000;
 
+/** The lease's timings. The defaults fence a holder that can't renew at 52 s (DR-041). */
+export interface LeaseTimings {
+  ttlMs: number;
+  renewEveryMs: number;
+  retryMs: number;
+  marginMs: number;
+}
+export const DEFAULT_LEASE: LeaseTimings = {
+  ttlMs: LEASE_TTL_MS,
+  renewEveryMs: LEASE_RENEW_EVERY_MS,
+  retryMs: LEASE_RETRY_MS,
+  marginMs: LEASE_FENCE_MARGIN_MS,
+};
+
+/** The setting: how long a lease lasts without a renewal (BR-100; DR-041). */
+export const LEASE_TTL_ENV = 'SWARMY_CONTROLLER_LEASE_TTL_MS';
+export const LEASE_TTL_MIN_MS = 30_000;
+export const LEASE_TTL_MAX_MS = 600_000;
+
+/**
+ * The lease timings for this controller. Only the TTL is set; the renew
+ * interval (TTL / 6) and the fence margin (8/60 of the TTL, never under 8 s)
+ * scale with it, so every TTL keeps six renewals per lease and the holder gone
+ * well before a challenger may take over. A challenger waits out the
+ * holder's own announced `ttlMs`, so controllers with different settings stay
+ * safe together. A value outside 30 s to 10 min, or not a number, falls back
+ * to the default with a warning.
+ */
+export function leaseTimings(env: Record<string, string | undefined>): { timings: LeaseTimings; warning?: string } {
+  const raw = env[LEASE_TTL_ENV]?.trim();
+  if (!raw) return { timings: DEFAULT_LEASE };
+  const ttlMs = Number(raw);
+  if (!Number.isInteger(ttlMs) || ttlMs < LEASE_TTL_MIN_MS || ttlMs > LEASE_TTL_MAX_MS) {
+    return {
+      timings: DEFAULT_LEASE,
+      warning: `${LEASE_TTL_ENV}=${raw} is not a whole number of milliseconds from ${LEASE_TTL_MIN_MS} to ${LEASE_TTL_MAX_MS}; using the default ${LEASE_TTL_MS}`,
+    };
+  }
+  return {
+    timings: {
+      ttlMs,
+      renewEveryMs: Math.round(ttlMs / 6),
+      retryMs: LEASE_RETRY_MS,
+      // Never less than today's 8 s: the margin absorbs the watchdog tick, event-loop stalls
+      // and the exit, which don't shrink with the lease.
+      marginMs: Math.max(LEASE_FENCE_MARGIN_MS, Math.round((ttlMs * LEASE_FENCE_MARGIN_MS) / LEASE_TTL_MS)),
+    },
+  };
+}
+
 export interface LeaseSelf {
   /** Our Swarm task id. */
   holder: string;
@@ -148,7 +198,12 @@ export function renewalVerdict(
  * evidence of another holder: keep running and keep retrying. `managers` =
  * manager nodes in the swarm, or null when unknown (then be conservative).
  */
-export function fenceOnSilence(now: number, lastOkSentAt: number, managers: number | null): boolean {
+export function fenceOnSilence(
+  now: number,
+  lastOkSentAt: number,
+  managers: number | null,
+  t: LeaseTimings = DEFAULT_LEASE,
+): boolean {
   if (managers === 1) return false;
-  return mustFence(now, lastOkSentAt);
+  return mustFence(now, lastOkSentAt, t.ttlMs, t.marginMs);
 }
