@@ -1,16 +1,8 @@
-import type { ReleaseView } from '@swarmy/core';
+import { lastGoodRelease, type ReleaseView } from '@swarmy/core';
 import type { Tone } from '@/components/calm';
 
-/** "ghcr.io/northwind/web:1.9.0" → "v1.9.0"; digests and odd tags stay as they are. */
-export function releaseLabel(r: Pick<ReleaseView, 'images'> | undefined): string {
-  const image = r?.images[0]?.image;
-  if (!image) return 'this version';
-  const at = image.lastIndexOf('@');
-  if (at > 0) return image.slice(at + 1, at + 20);
-  const tag = image.slice(image.lastIndexOf(':') + 1);
-  if (!tag || tag.includes('/')) return 'latest';
-  return /^\d/.test(tag) ? `v${tag}` : tag;
-}
+/** "ghcr.io/northwind/web:1.9.0" → "v1.9.0" (one copy in core, shared with the controller's diagnosis words). */
+export { releaseLabel } from '@swarmy/core';
 
 /** "calum@gomacrae.com" → "calum"; null → "swarmy". */
 export function actorName(actor: string | null): string {
@@ -41,7 +33,7 @@ export function tripNote(r: Pick<ReleaseView, 'notes'>): string | null {
 
 /** The version to put back to: the newest earlier one that ran healthy. */
 export function lastGood(rows: ReleaseView[]): ReleaseView | undefined {
-  return rows.slice(1).find((r) => r.status === 'healthy' || r.status === 'superseded');
+  return lastGoodRelease(rows);
 }
 
 /** "2 hours ago" — the sentence form (lists keep the short "2h ago"). */

@@ -39,6 +39,7 @@ import { incidentHold } from './resolvers/incident-hold';
 import { estateUptimeDemo } from './resolvers/estate-uptime';
 import { statuspages } from './resolvers/statuspages';
 import { releases } from './resolvers/releases';
+import { diagnosis } from './resolvers/diagnosis';
 import { rollbackTiming } from './resolvers/rollback-timing';
 import { registrypolicy } from './resolvers/registrypolicy';
 import { registrypolicySigning } from './resolvers/registrypolicy-signing';
@@ -166,6 +167,7 @@ const MODULES: DomainResolvers[] = [
   estateUptimeDemo,
   statuspages,
   releases,
+  diagnosis,
   rollbackTiming,
   registrypolicy,
   registrypolicySigning,

@@ -1,0 +1,55 @@
+import { looksSecret, memoryWords, type AppDiagnosis, type DiagnosisFix, type UpdateServiceInput } from '@swarmy/core';
+import type { Tone } from '@/components/calm';
+
+/**
+ * Pure helpers for the "why it's down" card (BR-106, BR-110): which tone,
+ * where the last printed lines show, the tech line for each fix, and the
+ * exact `services.update` input a memory fix sends.
+ */
+
+export type MemoryFix = Extract<DiagnosisFix, { kind: 'memory' }>;
+
+/** Down is crimson; partly down is amber. */
+export function whyDownTone(d: Pick<AppDiagnosis, 'state'>): Tone {
+  return d.state === 'down' ? 'bad' : 'warn';
+}
+
+/** The last lines lead at Summary when they are all swarmy has; otherwise they wait for Controls. */
+export function tailAtSummary(d: Pick<AppDiagnosis, 'rule' | 'quote' | 'logTail'>): boolean {
+  if (d.logTail.length === 0) return false;
+  return d.rule === 'unknown' || (d.rule === 'crash' && !d.quote);
+}
+
+/** A secret-looking name is stored as a secret (write-only); the rest as a plain variable. */
+export function variableKind(key: string): 'secret' | 'plain' {
+  return looksSecret(key) ? 'secret' : 'plain';
+}
+
+/**
+ * The memory fix as `services.update` input: the new limit, with the CPU
+ * limit carried (a side sent is authoritative, so leaving cpus out would clear it).
+ */
+export function memoryUpdate(fix: MemoryFix): Pick<UpdateServiceInput, 'id' | 'resources'> {
+  return {
+    id: fix.serviceId,
+    resources: { limits: { memoryBytes: fix.toBytes, ...(fix.cpus !== null ? { cpus: fix.cpus } : {}) } },
+  };
+}
+
+/** The Controls line: which existing action the fix runs. */
+export function fixTech(fix: DiagnosisFix): string {
+  switch (fix.kind) {
+    case 'memory':
+      return `services.update · ${fix.part} limits.memory ${memoryWords(fix.fromBytes)} → ${memoryWords(fix.toBytes)} · rolling`;
+    case 'set-variable':
+      return variableKind(fix.key) === 'secret'
+        ? `secrets.create + secrets.attach · ${fix.key} on ${fix.serviceName} · write-only`
+        : `services.update · env ${fix.key} on ${fix.serviceName} · rolling`;
+    case 'rollback':
+      return `releases.rollback · redeploys ${fix.release.images.map((i) => i.image).join(', ') || fix.release.id} as a new release`;
+    case 'retry':
+      return `services.restart · ${fix.part} · service update --force`;
+    case 'open':
+      return fix.place === 'registry' ? 'CI & registry · pull-through cache login' : fix.place === 'variables' ? 'Config › Variables & secrets' : 'the part’s settings';
+  }
+}

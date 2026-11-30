@@ -1,0 +1,78 @@
+import { describe, expect, it } from 'bun:test';
+import {
+  errorLine,
+  exitCodeOf,
+  healthCommand,
+  memoryLine,
+  missingVariable,
+  pullFailure,
+  tailLines,
+} from './diagnosis-signals';
+import { explainImagePullError } from './pull-errors';
+
+describe('exitCodeOf — the exit code in a task error (BR-106)', () => {
+  it('reads Swarm’s and swarmy’s forms', () => {
+    expect(exitCodeOf('task: non-zero exit (137)')).toBe(137);
+    expect(exitCodeOf('exit code 1')).toBe(1);
+    expect(exitCodeOf('No such image: web:9')).toBeNull();
+    expect(exitCodeOf(undefined)).toBeNull();
+  });
+});
+
+describe('missingVariable — how apps say a variable is missing', () => {
+  const cases: [string, string][] = [
+    ['Error: Missing required environment variable: DATABASE_URL', 'DATABASE_URL'],
+    ['missing env var STRIPE_KEY', 'STRIPE_KEY'],
+    ['environment variable "REDIS_URL" is not set', 'REDIS_URL'],
+    ['FATAL: SECRET_KEY_BASE must be set', 'SECRET_KEY_BASE'],
+    ['KeyError: \'DATABASE_URL\'', 'DATABASE_URL'],
+    ['key not found: "SECRET_KEY_BASE" (KeyError)', 'SECRET_KEY_BASE'],
+    ['required key API_TOKEN missing value', 'API_TOKEN'],
+    ['❌ Invalid environment variables: { DATABASE_URL: Required }', 'DATABASE_URL'],
+  ];
+  for (const [line, key] of cases) {
+    it(`finds ${key} in “${line}”`, () => {
+      expect(missingVariable(['starting…', line])).toEqual({ key, line });
+    });
+  }
+
+  it('never reads a lower-case word as a variable', () => {
+    expect(missingVariable(['the database is not set up yet', 'missing config file at /etc/app.yml'])).toBeNull();
+  });
+
+  it('takes the most recent mention', () => {
+    expect(missingVariable(['FOO_BAR is not set', 'BAZ_QUX is not set'])?.key).toBe('BAZ_QUX');
+  });
+});
+
+describe('memoryLine and pullFailure', () => {
+  it('spots the usual out-of-memory lines', () => {
+    expect(memoryLine(['ok', 'FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory'])).toContain('heap out of memory');
+    expect(memoryLine(['Exception in thread "main" java.lang.OutOfMemoryError: Java heap space'])).toContain('OutOfMemoryError');
+    expect(memoryLine(['GET / 200'])).toBeNull();
+  });
+
+  it('tells a rate limit from a missing image', () => {
+    expect(pullFailure(explainImagePullError('toomanyrequests: You have reached your pull rate limit'))).toBe('rate-limit');
+    expect(pullFailure('No such image: ghcr.io/northwind/web:9.9.9')).toBe('missing');
+    expect(pullFailure('task: non-zero exit (1)')).toBeNull();
+  });
+});
+
+describe('tailLines, errorLine and healthCommand', () => {
+  it('splits chunks, strips colour and keeps the last lines', () => {
+    expect(tailLines(['a\nb\n', '\x1b[31mc\x1b[0m\n\n', 'd'], 3)).toEqual(['b', 'c', 'd']);
+  });
+
+  it('finds the last line that reads like an error', () => {
+    expect(errorLine(['Error: connect ECONNREFUSED 10.0.0.5:5432', 'retrying', 'listening on :3000'])).toBe('Error: connect ECONNREFUSED 10.0.0.5:5432');
+    expect(errorLine(['listening on :3000'])).toBeNull();
+  });
+
+  it('shows a health check as a person would type it', () => {
+    expect(healthCommand(['CMD', 'wget', '-qO-', 'http://localhost:3000/health'])).toBe('wget -qO- http://localhost:3000/health');
+    expect(healthCommand(['CMD-SHELL', 'curl -f http://localhost/ || exit 1'])).toBe('curl -f http://localhost/ || exit 1');
+    expect(healthCommand(['NONE'])).toBeNull();
+    expect(healthCommand(null)).toBeNull();
+  });
+});

@@ -1,0 +1,189 @@
+import { describe, expect, it } from 'bun:test';
+import { DEFAULT_DIAGNOSIS_SETTINGS, diagnoseApp, fixLabel, raisedMemory, type DiagnosisPart } from './diagnosis';
+import { explainImagePullError } from './pull-errors';
+import type { ReleaseView } from './views';
+
+const NOW = Date.parse('2026-11-30T12:00:00Z');
+const MB = 1024 ** 2;
+const min = (n: number): number => n * 60_000;
+
+const part = (short: string, extra: Partial<DiagnosisPart> = {}): DiagnosisPart => ({
+  id: `svc-${short}`,
+  name: `shop_${short}`,
+  short,
+  status: 'running',
+  replicas: { desired: 1, running: 1 },
+  image: `ghcr.io/acme/${short}:2.0.0`,
+  ...extra,
+});
+
+const down = (short: string, extra: Partial<DiagnosisPart> = {}): DiagnosisPart =>
+  part(short, { status: 'failing', replicas: { desired: 1, running: 0 }, lastErrorAt: NOW - min(1), recentFailures: 4, ...extra });
+
+const release = (id: string, tag: string, status: ReleaseView['status'], agoMin: number): ReleaseView => ({
+  id,
+  stackName: 'shop',
+  status,
+  images: [{ name: 'web', image: `ghcr.io/acme/web:${tag}` }],
+  actor: 'ana@acme.dev',
+  strategy: null,
+  healthGate: null,
+  notes: null,
+  createdAt: new Date(NOW - min(agoMin)).toISOString(),
+});
+
+/** An app whose last deploy (v2.0.0) went out 5 minutes ago; v1.9.0 ran fine. */
+const RECENT = [release('r2', '2.0.0', 'failed', 5), release('r1', '1.9.0', 'superseded', 600)];
+/** The last deploy was days ago: no deploy is the suspect. */
+const OLD = [release('r2', '2.0.0', 'healthy', 4_000), release('r1', '1.9.0', 'superseded', 9_000)];
+
+const run = (parts: DiagnosisPart[], releases: ReleaseView[] = OLD) => diagnoseApp({ stack: 'shop', parts, releases, now: NOW });
+
+describe('diagnoseApp — nothing to say when nothing is down (BR-106)', () => {
+  it('returns null for a healthy, deploying or idle app', () => {
+    expect(run([part('web'), part('api', { status: 'deploying' }), part('cron', { status: 'idle', replicas: { desired: 0, running: 0 } })])).toBeNull();
+  });
+});
+
+describe('diagnoseApp — killed for memory → raise its memory limit (BR-110)', () => {
+  it('doubles the limit, carries the CPU limit, and says the rest is running', () => {
+    const d = run([down('web', { lastError: 'task: non-zero exit (137)', memoryLimitBytes: 256 * MB, cpuLimit: 0.5 }), part('api'), part('db')])!;
+    expect(d.rule).toBe('memory');
+    expect(d.headline).toBe('web keeps running out of memory.');
+    expect(d.cause).toBe('Docker stopped it (exit 137), 4 times in 10 minutes: it needs more than its 256 MB limit.');
+    expect(d.fix).toEqual({ kind: 'memory', serviceId: 'svc-web', part: 'web', fromBytes: 256 * MB, toBytes: 512 * MB, cpus: 0.5 });
+    expect(fixLabel(d.fix)).toBe('Give it 512 MB');
+    expect(d.plan).toBe('Give web 512 MB instead of 256 MB. It restarts one copy at a time; your data isn’t touched.');
+    expect(d.state).toBe('partly');
+    expect(d.scope).toBe('The other 2 parts are running.');
+    expect(d.also.map((f) => f.kind)).toEqual(['retry']);
+  });
+
+  it('reads a heap-out-of-memory line even without exit 137', () => {
+    const d = run([down('web', { lastError: 'task: non-zero exit (134)', memoryLimitBytes: 512 * MB, logTail: ['FATAL ERROR: JavaScript heap out of memory'] })])!;
+    expect(d.rule).toBe('memory');
+    expect(d.quote).toBe('FATAL ERROR: JavaScript heap out of memory');
+    expect(d.fix.kind).toBe('memory');
+  });
+
+  it('with no limit of its own, blames the server and retries', () => {
+    const d = run([down('web', { lastError: 'task: non-zero exit (137)', memoryLimitBytes: null })])!;
+    expect(d.cause).toBe('Docker stopped it (exit 137), 4 times in 10 minutes. It has no memory limit of its own, so the server it runs on ran short.');
+    expect(d.fix.kind).toBe('retry');
+  });
+
+  it('never suggests more than the ceiling (a named default, BR-100)', () => {
+    expect(raisedMemory(256 * MB, DEFAULT_DIAGNOSIS_SETTINGS)).toBe(512 * MB);
+    expect(raisedMemory(300 * MB, DEFAULT_DIAGNOSIS_SETTINGS)).toBe(640 * MB);
+    expect(raisedMemory(16 * 1024 * MB, DEFAULT_DIAGNOSIS_SETTINGS)).toBeNull();
+    expect(raisedMemory(1024 * MB, { memoryRaiseFactor: 1.5, memoryCeilingBytes: 1024 * MB })).toBeNull();
+  });
+});
+
+describe('diagnoseApp — a missing variable → set that variable', () => {
+  const tail = ['> node server.js', 'Error: Missing required environment variable: DATABASE_URL'];
+
+  it('offers to set it when it isn’t on the part', () => {
+    const d = run([down('api', { lastError: 'task: non-zero exit (1)', envKeys: ['PORT'], logTail: tail })])!;
+    expect(d.rule).toBe('missing-variable');
+    expect(d.headline).toBe('api stops because DATABASE_URL isn’t set.');
+    expect(d.fix).toEqual({ kind: 'set-variable', serviceId: 'svc-api', serviceName: 'shop_api', part: 'api', key: 'DATABASE_URL' });
+    expect(fixLabel(d.fix)).toBe('Set DATABASE_URL');
+    expect(d.state).toBe('down');
+    expect(d.scope).toBe('shop is down.');
+  });
+
+  it('points at the variables when it is set but the app still says missing', () => {
+    const d = run([down('api', { envKeys: ['DATABASE_URL'], logTail: tail })])!;
+    expect(d.headline).toBe('api says DATABASE_URL is missing.');
+    expect(d.fix).toEqual({ kind: 'open', place: 'variables', serviceId: 'svc-api', label: 'Check DATABASE_URL' });
+  });
+});
+
+describe('diagnoseApp — failing right after a release → put the previous one back', () => {
+  it('leads with the put-back when nothing more specific is known', () => {
+    const d = run([down('web', { lastErrorAt: NOW - min(1) })], RECENT)!;
+    expect(d.rule).toBe('release');
+    expect(d.headline).toBe('web started failing right after the last deploy.');
+    expect(d.cause).toBe('v2.0.0 went out 4 minutes before it began failing, and v1.9.0 ran fine before it.');
+    expect(d.fix.kind).toBe('rollback');
+    expect(fixLabel(d.fix)).toBe('Put back v1.9.0');
+    expect(d.also.map((f) => f.kind)).toEqual(['retry']);
+  });
+
+  it('leads with the put-back for a crash that began after the deploy', () => {
+    const d = run([down('web', { lastError: 'task: non-zero exit (1)', logTail: ['TypeError: cannot read properties of undefined'] })], RECENT)!;
+    expect(d.rule).toBe('crash');
+    expect(d.cause).toBe('The last error it printed: “TypeError: cannot read properties of undefined”. It began after the last deploy.');
+    expect(d.fix.kind).toBe('rollback');
+  });
+
+  it('keeps a rule’s own fix first, with the put-back beside it', () => {
+    const d = run([down('web', { lastError: 'task: non-zero exit (137)', memoryLimitBytes: 256 * MB })], RECENT)!;
+    expect(d.fix.kind).toBe('memory');
+    expect(d.also.map((f) => f.kind)).toEqual(['rollback', 'retry']);
+  });
+});
+
+describe('diagnoseApp — an image that can’t be pulled → the pull error explained', () => {
+  it('sends a rate limit to the registry login', () => {
+    const d = run([down('web', { lastError: explainImagePullError('toomanyrequests: You have reached your pull rate limit') })])!;
+    expect(d.rule).toBe('image-pull');
+    expect(d.fix).toEqual({ kind: 'open', place: 'registry', serviceId: 'svc-web', label: 'Add a Docker Hub login' });
+  });
+
+  it('puts back the image that worked when the new one doesn’t exist', () => {
+    const d = run([down('web', { lastError: 'No such image: ghcr.io/acme/web:2.0.0' })], RECENT)!;
+    expect(d.cause).toBe('The server can’t fetch ghcr.io/acme/web:2.0.0: the image or its tag doesn’t exist, or swarmy has no login for its registry.');
+    expect(d.fix.kind).toBe('rollback');
+  });
+
+  it('with nothing to put back, opens the part to change its image', () => {
+    const d = run([down('web', { lastError: 'No such image: ghcr.io/acme/web:2.0.0' })], [])!;
+    expect(d.fix).toEqual({ kind: 'open', place: 'part-settings', serviceId: 'svc-web', label: 'Change the image' });
+  });
+});
+
+describe('diagnoseApp — a failing health check → what it runs and what it got', () => {
+  it('quotes the check and its answer', () => {
+    const d = run([
+      down('web', {
+        lastError: 'task: non-zero exit (137)',
+        health: {
+          status: 'unhealthy',
+          failingStreak: 3,
+          test: ['CMD', 'wget', '-qO-', 'http://localhost:3000/health'],
+          lastFailure: { exitCode: 1, output: 'wget: server returned error: HTTP/1.1 503' },
+        },
+      }),
+    ])!;
+    expect(d.rule).toBe('healthcheck');
+    expect(d.cause).toBe('The check runs “wget -qO- http://localhost:3000/health” and got exit 1: “wget: server returned error: HTTP/1.1 503”, so Swarm keeps replacing it.');
+    expect(d.fix.kind).toBe('retry');
+  });
+});
+
+describe('diagnoseApp — unknown → the log tail with Retry and Put back', () => {
+  it('says it can’t see why, shows the tail, and offers both ways forward', () => {
+    const d = run([down('web', { lastErrorAt: undefined, logTail: ['booting', 'ready'] }), down('api', { lastErrorAt: undefined })])!;
+    expect(d.rule).toBe('unknown');
+    expect(d.headline).toBe('web won’t stay up, and swarmy can’t see why yet.');
+    expect(d.cause).toBe('Docker gives no reason. Here is what it printed last.');
+    expect(d.logTail).toEqual(['booting', 'ready']);
+    expect(d.fix.kind).toBe('retry');
+    expect(d.also.map((f) => f.kind)).toEqual(['rollback']);
+    expect(d.state).toBe('down');
+    expect(d.scope).toBe('shop is down: none of its 2 parts is running.');
+  });
+
+  it('never says the rest is fine when another part is down too', () => {
+    const d = run([down('web'), part('api', { status: 'degraded', replicas: { desired: 2, running: 1 } }), part('db')])!;
+    expect(d.part.short).toBe('web');
+    expect(d.scope).toBe('1 other part is down too.');
+  });
+
+  it('counts copies when the worst part is only partly up', () => {
+    const d = run([part('web', { status: 'degraded', replicas: { desired: 3, running: 1 } }), part('api')])!;
+    expect(d.scope).toBe('web is running 1 of 3 copies. The other part is running.');
+  });
+});
