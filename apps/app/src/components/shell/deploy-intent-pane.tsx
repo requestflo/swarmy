@@ -9,6 +9,7 @@ import { defaultSizeForNodes } from '@/components/blueprints/blueprint-option-fi
 import { memoryLabel } from '@/components/blueprints/template-words';
 import { useTemplatePlan } from '@/components/blueprints/use-template-plan';
 import { useTemplateDeploy } from '@/components/deploy/use-template-deploy';
+import { templateStop } from '@/components/blueprints/template-stop';
 import { fitsIn, useServerRoom, type ServerRoom } from '@/components/deploy/use-server-room';
 import { bytes } from '@/lib/format';
 import type { IntentAction } from '@/lib/intents';
@@ -51,15 +52,18 @@ function Ready({ meta, action, intent, ctaRef, onGo }: PaneProps & { meta: Bluep
         : action.server
           ? `${action.server} isn’t ready, so nothing can go on it`
           : `no server called “${action.to}”`;
-  const failed = deploy.result?.steps.find((s) => s.status === 'failed');
+  // A stopped run: where and why in plain words, and Retry from the failed step (BR-106, DR-060).
+  const stop = deploy.result ? templateStop(deploy.result) : null;
 
   return (
     <Pane
       eyebrow="Action · preview"
-      title={failed ? `${action.name} didn’t go out.` : `Deploy ${meta.name} as ${action.name}`}
+      title={stop ? stop.headline : `Deploy ${meta.name} as ${action.name}`}
       body={
-        failed
-          ? `${failed.label} failed${failed.error ? `: ${failed.error}` : ''}. Nothing else changed. Edit the details and try again.`
+        deploy.error
+          ? `That didn’t go out: ${deploy.error}`
+          : stop
+          ? `${stop.cause} ${stop.kept ?? ''} ${stop.plan}`.replace(/\s+/g, ' ').trim()
           : taken
             ? `There’s already an app called ${action.name}. Pick another name: “deploy ${meta.id} as another-name”.`
             : `${meta.tagline.replace(/\.?$/, '.')} It goes out with the template’s defaults and gets a working HTTPS address straight away — no DNS needed yet.`
@@ -73,10 +77,17 @@ function Ready({ meta, action, intent, ctaRef, onGo }: PaneProps & { meta: Bluep
       ]}
       cta={
         <div className="flex flex-wrap gap-2">
-          <Button ref={ctaRef} disabled={!parsed.success || taken || unplaceable || deploy.pending || !!failed} onClick={() => parsed.success && deploy.run(parsed.data)}>
-            {deploy.pending ? <Loader2Icon className="size-4 animate-spin" /> : null}
-            {deploy.pending ? `Deploying ${action.name}…` : `Deploy ${action.name}`}
-          </Button>
+          {stop ? (
+            <Button ref={ctaRef} disabled={deploy.pending} onClick={deploy.retry}>
+              {deploy.pending ? <Loader2Icon className="size-4 animate-spin" /> : null}
+              {deploy.pending ? 'Trying again…' : 'Retry from the failed step'}
+            </Button>
+          ) : (
+            <Button ref={ctaRef} disabled={!parsed.success || taken || unplaceable || deploy.pending} onClick={() => parsed.success && deploy.run(parsed.data)}>
+              {deploy.pending ? <Loader2Icon className="size-4 animate-spin" /> : null}
+              {deploy.pending ? `Deploying ${action.name}…` : `Deploy ${action.name}`}
+            </Button>
+          )}
           {intent.edit ? (
             <Button variant="outline" onClick={() => onGo({ ...intent, action: intent.edit! })}>
               Edit details

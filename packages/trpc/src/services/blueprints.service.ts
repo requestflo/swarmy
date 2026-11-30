@@ -20,8 +20,8 @@ import { writeAudit } from './audit.service';
 import { resolveManagerNode } from './dispatch.service';
 import { patchLiveService } from './service-patch';
 import { clusterNetworkName, injectConnection, provisionDbWithPassword } from './manageddb.service';
-import { attachCacheToService, provisionCache } from './cache.service';
-import { attachToService as attachBucketToService, createBucket } from './buckets.service';
+import { adoptCache, attachCacheToService, provisionCache } from './cache.service';
+import { attachToService as attachBucketToService, createBucket, findBucketByName } from './buckets.service';
 import {
   attachSecretToService,
 } from './secretsMgr.service';
@@ -150,6 +150,29 @@ const placementView = (p: ResolvedPlacement) => ({ id: p.id, name: p.name, const
 
 // ── Live-inventory helpers ────────────────────────────────────────────────────
 
+/** Which template made a part: stamped on every part a template deploys (DR-060). */
+export const BLUEPRINT_LABEL = 'swarmy.blueprint';
+/** Managed data (a database, a cache) swarmy made: what a template's data steps leave behind. */
+const MANAGED_DATA_LABEL = 'swarmy.managed';
+
+/**
+ * PURE (DR-060, a template is retried from its failed step): may a retry of
+ * template `blueprint` go into `stack`? Only when everything already under
+ * that name is what a run of the same template makes: managed data, or parts
+ * stamped with this template. Anything else (another app, a part of another
+ * template) keeps the name taken.
+ */
+export function resumableStack(live: readonly Pick<InvService, 'stack' | 'labels'>[], stack: string, blueprint: string): boolean {
+  return live
+    .filter((s) => s.stack === stack)
+    .every((s) => s.labels[MANAGED_DATA_LABEL] === 'true' || s.labels[BLUEPRINT_LABEL] === blueprint);
+}
+
+/** A part's spec, stamped with the template that made it (DR-060). */
+export function withBlueprintLabel<T extends { labels?: Record<string, string> }>(spec: T, blueprint: string): T {
+  return { ...spec, labels: { ...(spec.labels ?? {}), [BLUEPRINT_LABEL]: blueprint } };
+}
+
 function liveOrgServices(ctx: OrgContext): InvService[] {
   const { services, containers } = ctx.hub.liveInventory(ctx.activeOrgId);
   return buildInventory(services, containers).services;
@@ -276,6 +299,8 @@ interface StepContext {
   mainService?: string;
   /** Full swarm names the stack deploy created. */
   deployed?: string[];
+  /** A retry of a run that stopped part-way: data an earlier run made is reused, not refused (DR-060). */
+  resume?: boolean;
 }
 
 async function ensureOverlayNetwork(ctx: OrgContext, name: string): Promise<void> {
@@ -398,6 +423,13 @@ async function runStep(
       return `Postgres cluster ${stack}/${step.payload.cluster} · ${step.payload.replicas} read replica${step.payload.replicas === 1 ? '' : 's'} · host ${res.rwHost}`;
     }
     case 'cache.provision': {
+      // A retry reuses the cache an earlier run of this template made (DR-060).
+      const kept = sctx.resume ? await adoptCache(ctx, { stack, cluster: step.payload.cluster }) : null;
+      if (kept) {
+        sctx.tokens[TOKEN_REDIS_URL] = `redis://:${kept.password}@${kept.host}:${kept.port}`;
+        sctx.tokens[TOKEN_REDIS_PASSWORD] = kept.password;
+        return `${step.payload.engine} cache ${stack}/${step.payload.cluster} · reused from the earlier try`;
+      }
       const res = await provisionCache(ctx, {
         stack,
         name: step.payload.cluster,
@@ -413,9 +445,11 @@ async function runStep(
       return `${step.payload.engine} cache ${stack}/${step.payload.cluster} · ${step.payload.memoryMb} MB · ${step.payload.topology}`;
     }
     case 'bucket': {
-      const bucket = await createBucket(ctx, { name: step.payload.name });
+      // A retry reuses the bucket an earlier run of this template made (DR-060).
+      const kept = sctx.resume ? await findBucketByName(ctx, step.payload.name) : null;
+      const bucket = kept ?? (await createBucket(ctx, { name: step.payload.name }));
       sctx.bucketIds[step.payload.name] = bucket.id;
-      return `Bucket ${bucket.name} created`;
+      return kept ? `Bucket ${bucket.name} reused from the earlier try` : `Bucket ${bucket.name} created`;
     }
     case 'secret': {
       // Owner-labelled so stack delete removes it and a redeploy of the same
@@ -479,12 +513,15 @@ async function runStep(
         name: stack,
         composeSource: step.payload.composeSource,
         ...(sctx.trace ? { trace: sctx.trace, mainService: sctx.mainService } : {}),
-        ...(atCreate.length
-          ? {
-              atCreate: (spec, short) =>
-                withCreateTimeWires(spec, atCreate.filter((w) => w.service === short), sctx.secretNames, sctx.tokens),
-            }
-          : {}),
+        // Every part carries which template made it, so a retry or a changed
+        // redeploy of the same template may go over it, and nothing else (DR-060).
+        atCreate: (spec, short) =>
+          withBlueprintLabel(
+            atCreate.length
+              ? withCreateTimeWires(spec, atCreate.filter((w) => w.service === short), sctx.secretNames, sctx.tokens)
+              : spec,
+            sctx.blueprint,
+          ),
       });
       sctx.deployed = out.services;
       for (const w of atCreate) {
@@ -554,12 +591,21 @@ export async function deployBlueprint(
   const stack = input.params.name;
 
   // Refuse to squat an existing stack (config row or live Docker namespace).
-  const existingRow = await stacks(ctx, ctx.activeOrgId).findFirst({
-    where: { orgId: ctx.activeOrgId, name: stack },
-    select: { id: true },
-  });
-  if (existingRow || liveOrgServices(ctx).some((s) => s.stack === stack)) {
-    throw commandRejected(`stack "${stack}" already exists — pick another name`);
+  // A retry may go over what an earlier run of this same template made (DR-060).
+  const live = liveOrgServices(ctx);
+  const resume = !!input.resume && resumableStack(live, stack, input.id);
+  if (!resume) {
+    const existingRow = await stacks(ctx, ctx.activeOrgId).findFirst({
+      where: { orgId: ctx.activeOrgId, name: stack },
+      select: { id: true },
+    });
+    if (existingRow || live.some((s) => s.stack === stack)) {
+      throw commandRejected(
+        input.resume
+          ? `Something else already uses the name ${stack}, so swarmy won't deploy over it. Pick another name.`
+          : `stack "${stack}" already exists — pick another name`,
+      );
+    }
   }
 
   const placement = input.params.node ? await resolvePlacementNode(ctx, input.params.node) : null;
@@ -576,6 +622,7 @@ export async function deployBlueprint(
     bucketIds: {},
     secretNames: {},
     ...(placement ? { pinNode: placement.swarmNodeId } : {}),
+    ...(resume ? { resume: true } : {}),
     trace,
     mainService: route?.kind === 'ingress.route' ? route.payload.service : entry.autoAddressService,
   };
@@ -618,6 +665,7 @@ export async function deployBlueprint(
       domain: input.params.domain ?? null,
       node: placement ? { id: placement.id, name: placement.name } : null,
       ok: !failed,
+      ...(resume ? { resumed: true } : {}),
       steps: results.map((r) => ({ kind: r.kind, status: r.status })),
     },
   });

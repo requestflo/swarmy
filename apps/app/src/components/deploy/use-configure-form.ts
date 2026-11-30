@@ -11,15 +11,19 @@ export type Options = Record<string, string | boolean>;
  * the template's options. `params` is the validated deploy input, or null
  * while something doesn't validate (the field says what).
  */
-export function useConfigureForm(meta: BlueprintMetaView, initialName?: string) {
+export function useConfigureForm(meta: BlueprintMetaView, initialName?: string, kept?: BlueprintParamsInput | null) {
   const online = useOnlineNodeCount();
-  const [name, setName] = React.useState(() => initialName ?? defaultAppName(meta));
-  const [ownDomain, setOwnDomain] = React.useState(false);
-  const [domain, setDomain] = React.useState('');
-  const [size, setSizeRaw] = React.useState<BlueprintSize | null>(null);
+  // `kept`: the values a deploy was sent with, back for "Change and redeploy" (BR-106).
+  const [name, setName] = React.useState(() => kept?.name ?? initialName ?? defaultAppName(meta));
+  const [ownDomain, setOwnDomain] = React.useState(!!kept?.domain);
+  const [domain, setDomain] = React.useState(kept?.domain ?? '');
+  const [size, setSizeRaw] = React.useState<BlueprintSize | null>(kept?.size ?? null);
   // The server it's pinned to (Pick a server); null = Automatic.
-  const [node, setNode] = React.useState<string | null>(null);
-  const [options, setOptions] = React.useState<Options>(() => Object.fromEntries(meta.options.map((o) => [o.key, o.defaultValue])));
+  const [node, setNode] = React.useState<string | null>(kept?.node ?? null);
+  const [options, setOptions] = React.useState<Options>(() => ({
+    ...Object.fromEntries(meta.options.map((o) => [o.key, o.defaultValue])),
+    ...(kept?.options ?? {}),
+  }));
   // Follow the fleet's size until the person picks one.
   const effectiveSize = size ?? defaultSizeForNodes(online);
   const setOption = (key: string, value: string | boolean): void => setOptions((o) => ({ ...o, [key]: value }));

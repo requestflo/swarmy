@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { AlertTriangleIcon, CheckCircle2Icon, InfoIcon, XCircleIcon } from 'lucide-react';
 import { cn } from '@swarmy/ui';
+import { ComposeNeedsBuild } from './compose-needs-build';
 import type { ComposeCheck } from './use-compose-check';
 
 interface ComposeFeedbackProps {
@@ -11,6 +12,7 @@ interface ComposeFeedbackProps {
 export function ComposeFeedback({ check }: ComposeFeedbackProps): React.JSX.Element | null {
   if (check.status === 'idle') return null;
   if (check.status === 'checking') return <div className="shimmer-line h-10 rounded-xl" />;
+  if (check.needsBuild.length) return <ComposeNeedsBuild list={check.needsBuild} />;
   if (check.status === 'error') {
     return (
       <div className="border-status-offline/30 bg-status-offline/5 flex items-start gap-2 rounded-xl border px-3 py-2.5">

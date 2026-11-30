@@ -2,7 +2,7 @@ import { diagnoseApp, type AppDiagnosis, type DiagnosisPart, type Inventory, typ
 import type { DemoStore, DomainResolvers } from '../types';
 import { inventory } from './inventory';
 import { releases } from './releases';
-import { SEEN } from './diagnosis-seen';
+import { seenFor } from './diagnosis-seen';
 import { knobs } from './service-settings';
 
 /**
@@ -20,7 +20,7 @@ function partsOf(s: DemoStore, stack: string): DiagnosisPart[] {
     .filter((v) => v.stack === stack)
     .map((v) => {
       const sv = s.services.find((x) => x.id === v.id);
-      const seen = SEEN[v.id];
+      const seen = seenFor(s, v.id);
       const limit = sv ? knobs(s, sv).limits : undefined;
       return {
         id: v.id,

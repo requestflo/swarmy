@@ -57,6 +57,13 @@ describe('mergeSteps', () => {
     expect(mergeSteps(p, folds, true)[2]!.state).toBe('done');
     expect(mergeSteps(p, folds, false)[2]!.state).toBe('working');
   });
+
+  test('a step the events say failed is done once polling sees it running again: a fix worked (BR-106)', () => {
+    const folds = foldStages([ev(1, 'start', 'started'), ev(2, 'start', 'failed')], T0);
+    const p = polled.map((s) => (s.key === 'start' ? { ...s, state: 'done' as const } : s));
+    expect(mergeSteps(p, folds, false)[2]!.state).toBe('done');
+    expect(mergeSteps(polled, folds, false)[2]!.state).toBe('failed');
+  });
 });
 
 describe('helpers', () => {

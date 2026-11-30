@@ -108,7 +108,7 @@ export function deriveDeploy(x: {
   const start: DeployStep = {
     key: 'start',
     title: `Start ${pName}`,
-    sub: primary?.status === 'failing' ? 'It keeps stopping. Its log says why' : 'Runs it on your server',
+    sub: primary?.status === 'failing' ? 'It keeps stopping. Why is above' : 'Runs it on your server',
     state: !primary ? 'waiting' : up(primary) ? 'done' : primary.status === 'failing' ? 'failed' : primary.containers.length > 0 ? 'working' : 'waiting',
     tech: primary ? `${primary.name} · ${copies(primary)}` : null,
   };

@@ -44,6 +44,14 @@ export function variableKind(key: string, value = ''): 'secret' | 'plain' {
   return looksSecret(key, value) ? 'secret' : 'plain';
 }
 
+/**
+ * Names the cause on screen (the part, the rule, the fix). When it changes,
+ * the last fix's outcome is cleared, so a stale "done" never sits beside a new cause.
+ */
+export function diagnosisCauseKey(d: Pick<AppDiagnosis, 'part' | 'rule' | 'fix'> | null): string {
+  return d ? `${d.part.id}:${d.rule}:${d.fix.kind}` : '';
+}
+
 /** The card's eyebrow: "Why it’s down" only when nothing is running. */
 export function whyDownEyebrow(d: Pick<AppDiagnosis, 'state'>): string {
   return d.state === 'down' ? 'Why it’s down' : 'What’s wrong';

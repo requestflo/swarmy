@@ -143,7 +143,7 @@ export function applyDemoSettings(store: DemoStore, sv: ServiceDetail, b: Update
       k[s] = v ? { cpus: v.cpus, mem: v.memoryBytes } : undefined;
     }
     // The why-down demo's part runs again once its limit is raised (diagnosis-seen.ts).
-    healIfFixed(sv, k.limits?.mem);
+    healIfFixed(sv, k.limits?.mem, store);
   }
   if (b.restartPolicy) {
     const { condition, maxAttempts, delaySeconds } = b.restartPolicy;

@@ -1,6 +1,6 @@
 import type { DeployProgressPayload } from '@swarmy/core/protocol';
 import type { DemoStore, DomainResolvers } from '../types';
-import { CERT_READY, DATA_READY, DATA_START, MAIN_READY, MAIN_START, type DemoDeployPart } from './blueprint-deploys';
+import { CERT_READY, DATA_READY, DATA_START, MAIN_CRASH, MAIN_READY, MAIN_START, type DemoDeployPart } from './blueprint-deploys';
 
 /**
  * The demo's traced deploys: `deploys.get` + the `deploys.events` stream,
@@ -31,7 +31,7 @@ const DATAY = /mysql|mariadb|postgres|redis|valkey|mongo|meili/;
 
 export function startDemoTrace(
   s: DemoStore,
-  x: { stack: string; parts: DemoDeployPart[]; host: string | null; dataSteps: string[]; node: string },
+  x: { stack: string; parts: DemoDeployPart[]; host: string | null; dataSteps: string[]; node: string; crash?: boolean },
 ): string {
   const deployId = `dep_${hex64(`${x.stack}${Date.now()}`).slice(0, 20)}`;
   const ev: DemoTrace['events'] = [];
@@ -67,6 +67,14 @@ export function startDemoTrace(
     const digest = `sha256:${hex64(image)}`;
     at(4_300, { node: n, stage: 'pull', status: 'done', service, message: `digest sha256:${digest.slice(7, 11)}…${digest.slice(-4)} verified`, detail: { layersTotal: layers, layersDone: layers, bytesTotal: bytes, bytesDone: bytes, digest, image } });
     at(MAIN_START, { node: n, stage: 'start', status: 'started', service, message: `${service} 0/1 → starting`, detail: { replicasRunning: 0, replicasDesired: 1 } });
+    if (x.crash) {
+      // The trace ends where the real tail gives up: the part keeps stopping (BR-106 demo).
+      at(MAIN_CRASH, { node: n, stage: 'start', status: 'failed', service, message: `${service} 0/1 → task: non-zero exit (137)`, detail: { replicasRunning: 0, replicasDesired: 1 } });
+      at(MAIN_CRASH + 200, { node: 'swarmy', stage: 'health', status: 'failed', message: `${x.parts.length - 1}/${x.parts.length} services running · ${service} keeps stopping` });
+      ev.sort((a, b) => a.t - b.t);
+      traces(s).push({ deployId, stack: x.stack, at: Date.now(), events: ev });
+      return deployId;
+    }
     at(MAIN_READY, { node: n, stage: 'start', status: 'done', service, message: `${service} 1/1 running`, detail: { replicasRunning: 1, replicasDesired: 1 } });
   }
   const all = `${x.parts.length}/${x.parts.length} services running`;

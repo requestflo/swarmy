@@ -49,6 +49,7 @@ export {
   SWARM_INCOMPATIBLE_KEYS,
 } from './warnings';
 export { validateModel } from './validate';
+export { buildContextRepo, needsBuildWords, servicesNeedingBuild, type NeedsBuild } from './needs-build';
 export {
   interpolateCompose,
   interpolateString,

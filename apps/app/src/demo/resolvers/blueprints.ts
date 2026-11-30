@@ -7,11 +7,13 @@ import type {
   BlueprintPlanStepView,
   BlueprintPlanView,
   BlueprintSize,
+  BlueprintStepResultView,
 } from '@swarmy/core';
 import { APP_TEMPLATES, findAppTemplate, loadTemplate, primaryService, templateMeta } from '@swarmy/templates';
 import type { DemoStore, DomainResolvers } from '../types';
 import { demoDeployParts, landDemoDeploy } from './blueprint-deploys';
 import { startDemoTrace } from './deploy-events';
+import { knobs } from './service-settings';
 import { demoPlacement, pinDemoSteps, splitDemoNotes } from './blueprint-pin';
 
 /**
@@ -329,6 +331,33 @@ function demoAutoHost(id: string, stack: string): string | null {
 
 const rand = (): string => Math.random().toString(36).slice(2, 12);
 
+// ── A stopped run and a retry (BR-106, DR-060) ────────────────────────────────
+
+/** App name → the template that made it, so a retry may go over its own app and nothing else. */
+const templateOf = (s: DemoStore): Record<string, string> => (s.extra.demoTemplateOf ??= {}) as Record<string, string>;
+
+/** Forget a demo app before a retry or a changed redeploy of the same template lays it down again. */
+function removeDemoStack(s: DemoStore, name: string): void {
+  const st = s.stacks.find((x) => x.name === name);
+  if (!st) return;
+  s.stacks = s.stacks.filter((x) => x !== st);
+  s.services = s.services.filter((x) => x.stackId !== st.id);
+}
+
+/** The first try of a name with "broken" in it: the data steps finish, then the app step times out. */
+function stoppedDemoRun(id: string, stack: string, steps: Array<{ kind: BlueprintStepResultView['kind']; label: string }>): BlueprintDeployResultView {
+  let stopped = false;
+  const results = steps.map((step): BlueprintStepResultView => {
+    if (stopped) return { kind: step.kind, label: step.label, status: 'skipped', detail: null, error: null };
+    if (step.kind === 'stack.deploy') {
+      stopped = true;
+      return { kind: step.kind, label: step.label, status: 'failed', detail: null, error: 'agent did not respond in time' };
+    }
+    return { kind: step.kind, label: step.label, status: 'succeeded', detail: step.label, error: null };
+  });
+  return { id, stackName: stack, ok: false, steps: results, url: null, notes: [], afterLive: [] };
+}
+
 // ── Resolvers ─────────────────────────────────────────────────────────────────
 
 export const blueprints: DomainResolvers = {
@@ -350,14 +379,23 @@ export const blueprints: DomainResolvers = {
     },
 
     'blueprints.deploy': (i, s: DemoStore): BlueprintDeployResultView => {
-      const { id, params } = i as BlueprintDeployInput;
+      const { id, params, resume } = i as BlueprintDeployInput;
       const meta = METAS.find((m) => m.id === id);
       if (!meta || meta.docOnly) throw new Error(`blueprint "${id}" is documentation — nothing to deploy`);
+      const made = templateOf(s);
       if (s.stacks.some((st) => st.name === params.name)) {
-        throw new Error(`stack "${params.name}" already exists — pick another name`);
+        // A retry or a changed redeploy may go over what the same template made, and nothing else (DR-060).
+        if (!resume) throw new Error(`stack "${params.name}" already exists — pick another name`);
+        if (made[params.name] !== id) throw new Error(`Something else already uses the name ${params.name}, so swarmy won't deploy over it. Pick another name.`);
+        removeDemoStack(s, params.name);
       }
       const node = demoPlacement(s, params.node);
       const steps = pinDemoSteps(planSteps(id, params), node);
+      // A name with "broken" in it stops at its app step the first time, so the demo shows the way forward (BR-106).
+      const tried = (s.extra.demoTried ??= {}) as Record<string, boolean>;
+      const first = !tried[params.name];
+      tried[params.name] = true;
+      if (first && /broken/.test(params.name)) return stoppedDemoRun(id, params.name, steps);
       const results = steps.map((step) => ({
         kind: step.kind,
         label: step.label,
@@ -383,6 +421,8 @@ export const blueprints: DomainResolvers = {
       const planServices = (steps.find((st) => st.kind === 'stack.deploy')?.detail.services ?? '').split(', ').filter(Boolean);
       const route = steps.find((st) => st.kind === 'ingress.route');
       const parts = demoDeployParts(id, params.name, params.options, planServices, route ? { service: route.detail.service ?? '', port: Number(route.detail.port) || 80 } : null);
+      // A name with "crash" in it goes out, then its main part keeps running out of memory the first time (BR-106).
+      const crash = first && /crash/.test(params.name);
       const host = landDemoDeploy(s, {
         stackId,
         stack: params.name,
@@ -390,7 +430,14 @@ export const blueprints: DomainResolvers = {
         domain: params.domain,
         exposed: meta.supportsDomain && findAppTemplate(id)?.exposure !== 'private',
         ...(node ? { node: node.id } : {}),
+        crash,
       });
+      made[params.name] = id;
+      if (crash) {
+        // A 128 MB limit, so "why it stopped" offers "Give it 256 MB".
+        const main = s.services.find((x) => x.stackId === stackId && x.ingressEnabled) ?? s.services.find((x) => x.stackId === stackId);
+        if (main) knobs(s, main).limits = { mem: 128 * 1024 ** 2 };
+      }
       // The deploy's own event stream (deploys.events), on the same clock.
       const deployId = startDemoTrace(s, {
         stack: params.name,
@@ -398,6 +445,7 @@ export const blueprints: DomainResolvers = {
         host,
         dataSteps: steps.filter((st) => ['db.provision', 'cache.provision', 'bucket', 'secret'].includes(st.kind)).map((st) => st.label),
         node: node?.name ?? s.nodes.find((n) => n.id === 'n-wkr-1')?.name ?? 'wkr-1',
+        crash,
       });
       const url = params.domain && meta.supportsDomain ? `https://${params.domain}` : host ? `https://${host}` : null;
       const reveals =

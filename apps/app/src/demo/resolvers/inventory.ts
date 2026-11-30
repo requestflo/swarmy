@@ -36,7 +36,8 @@ const STATUS_MAP: Record<string, InvService['status']> = {
   deploying: 'deploying',
   pending: 'deploying',
   stopped: 'stopped',
-  failed: 'degraded',
+  // A part that keeps stopping (a demo deploy named …crash…) reads as Swarm's crash loop does.
+  failed: 'failing',
   removing: 'stopped',
 };
 

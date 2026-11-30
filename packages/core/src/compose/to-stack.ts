@@ -1,5 +1,6 @@
 import { composeToModels, type ComposeFile } from './from-compose';
 import { modelToServiceSpec, type ServiceSpecLike } from './to-spec';
+import { needsBuildWords, servicesNeedingBuild } from './needs-build';
 import type { TranslationWarning } from './warnings';
 import { PLATFORM_PRIVATE_NETWORKS, PLATFORM_SHARED_NETWORKS, SWARMY_INTEGRATIONS_NETWORK } from '../network-policy';
 
@@ -57,9 +58,12 @@ export interface ComposeToStackOptions {
 
 /** Raised for a compose document that can't be deployed (caller maps to 400). */
 export class ComposeStackError extends Error {
-  constructor(message: string) {
+  /** `needs-build`: a service has `build:` and no `image:` (the next action is a git build, DR-060). */
+  readonly code: 'needs-build' | null;
+  constructor(message: string, code: 'needs-build' | null = null) {
     super(message);
     this.name = 'ComposeStackError';
+    this.code = code;
   }
 }
 
@@ -110,6 +114,8 @@ export function composeToStack(
   const rawServices = asObj(doc?.services) ?? {};
   const shorts = Object.keys(rawServices);
   if (shorts.length === 0) throw new ComposeStackError('compose file defines no services');
+  const toBuild = servicesNeedingBuild(doc);
+  if (toBuild.length) throw new ComposeStackError(needsBuildWords(toBuild), 'needs-build');
 
   for (const short of shorts) {
     const svc = asObj(rawServices[short]) ?? {};

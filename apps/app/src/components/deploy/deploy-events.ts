@@ -68,13 +68,15 @@ export function layersLine(d: DeployEventDetail): string | null {
 /**
  * Events win for a stage they cover; the polled state stands in where they
  * don't, and — once the stream has gone quiet — wherever it is further along
- * (done) than the events say.
+ * (done) than the events say. A stage the events say failed yields to a
+ * polled "done" at any time: the events are history, and a fix applied from
+ * the stopped screen (more memory, a variable) brings it back (BR-106).
  */
 export function mergeSteps(polled: DeployStep[], folds: Partial<Record<StepKey, StageFold>>, stale: boolean): DeployStep[] {
   return polled.map((s) => {
     const f = folds[s.key];
     if (!f) return s;
-    if (stale && s.state === 'done' && f.state !== 'done') return s;
+    if (s.state === 'done' && (f.state === 'failed' || (stale && f.state !== 'done'))) return s;
     const facts = s.key === 'image' ? [layersLine(f.detail), f.detail.digest ? `digest ${shortDigest(f.detail.digest)}` : null].filter((x): x is string => !!x) : [];
     return { ...s, state: f.state, ...(facts.length ? { facts } : {}) };
   });
