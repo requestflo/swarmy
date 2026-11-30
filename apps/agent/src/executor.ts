@@ -56,7 +56,7 @@ import {
   configInspect,
   runOnce,
 } from './handlers/swarmres';
-import { pushInventory } from './snapshots';
+import { confirmServiceState, pushInventory } from './snapshots';
 import {
   handleTermStart,
   handleTermInput,
@@ -148,11 +148,21 @@ export async function handleCommand(
       return;
     }
     case 'updateServiceLabels': {
-      const { commandId, service, add, removeKeys } = envlp.payload;
-      await run(conn, commandId, async () => ({
-        serviceId: await docker.updateServiceLabels(service, add, removeKeys),
-      }));
-      pushInventory(docker, conn);
+      const { commandId, service, add, removeKeys, confirm } = envlp.payload;
+      let confirmed = false;
+      await run(conn, commandId, async () => {
+        const serviceId = await docker.updateServiceLabels(service, add, removeKeys);
+        if (confirm) {
+          // The controller acts on these labels at once (admission reads
+          // `swarmy.env=production`), so show it them BEFORE the result, or
+          // fail (BR-008).
+          await confirmServiceState(docker, conn);
+          confirmed = true;
+          return { serviceId, confirmed: true };
+        }
+        return { serviceId };
+      });
+      pushInventory(docker, conn, { services: !confirmed });
       return;
     }
     case 'pullImage': {

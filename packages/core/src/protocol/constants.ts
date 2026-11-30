@@ -93,6 +93,9 @@ export const DEFAULT_COMMAND_TIMEOUTS: Record<string, number> = {
   removeService: 60_000,
   scaleService: 60_000,
   restartService: 120_000,
+  // A confirmed label change may wait for one snapshot already listing, then
+  // list its own: 2 x the agent's SWARMY_SNAPSHOT_TIMEOUT_MS (20 s) and the update.
+  updateServiceLabels: 60_000,
   pullImage: 600_000,
   execCommand: 300_000,
   applyIngress: 30_000,

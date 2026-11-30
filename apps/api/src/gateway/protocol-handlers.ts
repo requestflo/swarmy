@@ -206,7 +206,7 @@ export async function handleAgentMessage(ws: AgentSocket, raw: string, deps: Dep
         return;
       }
       const ok = status === 'succeeded';
-      deps.hub.settleCommand(commandId, ok, result, error ? { message: error.message } : undefined);
+      deps.hub.settleCommand(commandId, ok, result, error ? { message: error.message, code: error.code } : undefined);
       return;
     }
     case 'logChunk': {

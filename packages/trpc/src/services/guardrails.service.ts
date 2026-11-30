@@ -16,7 +16,7 @@ import {
   type StackEnvView,
 } from '@swarmy/core';
 import type { OrgContext } from '../context';
-import { mapDispatchError, notFound } from '../errors';
+import { commandRejected, mapDispatchError, notFound } from '../errors';
 import { writeAudit } from './audit.service';
 import { resolveManagerNode } from './dispatch.service';
 
@@ -223,25 +223,86 @@ export async function setStackEnv(
   if (members.length === 0) throw notFound('stack', input.stack);
 
   const node = await resolveManagerNode(ctx);
-  try {
-    for (const svc of members) {
-      await ctx.hub.dispatch(node.id, 'service.updateLabels', {
+  // Each service is relabelled with `confirm`, so the controller holds the new
+  // label before the next deploy is admitted (BR-008). Every attempt is
+  // audited, a part-way failure included, with what changed, what didn't and
+  // what can't be known (BR-007).
+  const want = (labels: Record<string, string>) =>
+    input.production ? labels[ENV_LABEL] === PRODUCTION_ENV : labels[ENV_LABEL] === undefined;
+  const changed: string[] = [];
+  const unknown: string[] = [];
+  let failure: unknown = null;
+  for (const svc of members) {
+    try {
+      const res = await ctx.hub.dispatch<{ confirmed?: boolean }>(node.id, 'service.updateLabels', {
         service: svc.name,
         add: input.production ? { [ENV_LABEL]: PRODUCTION_ENV } : {},
         removeKeys: input.production ? [] : [ENV_LABEL],
+        confirm: true,
       });
+      // An agent from before `confirm` answers without `confirmed`: wait until
+      // its next snapshot shows the label instead.
+      if (res?.confirmed !== true && !(await labelSeen(ctx, svc.name, want))) {
+        throw Object.assign(new Error(`${svc.name} was relabelled, but the controller hasn't seen it yet`), { code: 'E_UNCONFIRMED' });
+      }
+      changed.push(svc.name);
+    } catch (e) {
+      const code = (e as { code?: unknown } | null)?.code;
+      const message = e instanceof Error ? e.message : String(e);
+      // E_UNCONFIRMED: Docker took the label, the snapshot didn't follow.
+      // A timeout or a dropped node: the label may or may not have landed.
+      // An offline node was never sent the command: not changed.
+      if (code === 'E_UNCONFIRMED') changed.push(svc.name);
+      else if (/timeout/i.test(message)) unknown.push(svc.name);
+      failure = e;
+      break;
     }
-  } catch (e) {
-    throw mapDispatchError(e);
   }
 
+  const notChanged = members.map((s) => s.name).filter((n) => !changed.includes(n) && !unknown.includes(n));
   await writeAudit(ctx, {
     action: 'guardrails.stackEnv.set',
     targetType: 'stack',
     targetId: input.stack,
-    metadata: { production: input.production, services: members.map((s) => s.name) },
+    metadata: {
+      production: input.production,
+      outcome: failure === null ? 'done' : 'incomplete',
+      services: changed,
+      ...(failure !== null ? { unknown, notChanged } : {}),
+    },
   });
+  if (failure !== null) {
+    // Nothing changed for sure: the dispatch error as it is (a timeout stays a timeout).
+    if (changed.length === 0) throw mapDispatchError(failure);
+    const what = input.production ? 'marked production' : 'unmarked';
+    const why = failure instanceof Error ? failure.message : String(failure);
+    throw commandRejected(
+      `${input.stack} is only partly ${what} (${why}): done for ${changed.join(', ')}` +
+        (unknown.length ? `; unknown for ${unknown.join(', ')}` : '') +
+        (notChanged.length ? `; not done for ${notChanged.join(', ')}` : '') +
+        '. Run it again to finish.',
+    );
+  }
   return { stack: input.stack, production: input.production, serviceCount: members.length };
+}
+
+/**
+ * Wait for the live inventory to show a service's new label: the fallback for
+ * an agent that predates `confirm`. Up to 10 s, about two of its snapshot ticks.
+ */
+async function labelSeen(
+  ctx: OrgContext,
+  service: string,
+  want: (labels: Record<string, string>) => boolean,
+  waitMs = 10_000,
+  everyMs = 250,
+): Promise<boolean> {
+  for (let waited = 0; ; waited += everyMs) {
+    const svc = ctx.hub.liveInventory(ctx.activeOrgId).services.find((s) => s.name === service);
+    if (svc && want(svc.labels ?? {})) return true;
+    if (waited >= waitMs) return false;
+    await new Promise((r) => setTimeout(r, everyMs));
+  }
 }
 
 // ── Recent decisions (AuditLog query — swarmy's queryable history) ────────────

@@ -282,6 +282,13 @@ export const UpdateServiceLabelsPayload = z.object({
   service: z.string(),
   add: z.record(z.string()).default({}),
   removeKeys: z.array(z.string()).default([]),
+  /**
+   * Send the relabelled service snapshot before the result, or fail with
+   * E_UNCONFIRMED. For a label the controller acts on at once, such as
+   * `swarmy.env=production`, which admission reads (BR-008). Optional: an
+   * older agent ignores it (BR-011).
+   */
+  confirm: z.boolean().optional(),
 });
 export const UpdateServiceLabelsMsg = z.object({
   type: z.literal('updateServiceLabels'),

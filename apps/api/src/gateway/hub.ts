@@ -166,14 +166,15 @@ export class AgentHubImpl implements AgentHub {
   }
 
   /** Called by the protocol handler when a `commandResult` arrives. */
-  settleCommand(commandId: string, ok: boolean, data?: unknown, error?: { message: string }): void {
+  settleCommand(commandId: string, ok: boolean, data?: unknown, error?: { message: string; code?: string }): void {
     const p = this.pending.get(commandId);
     if (!p) return;
     this.pending.delete(commandId);
     clearTimeout(p.timer);
     this.clearDeployProgress(p);
     if (ok) p.resolve(data);
-    else p.reject(new Error(error?.message ?? 'command rejected'));
+    // The agent's stable code (`E_UNCONFIRMED`, …) rides along so a service can branch on it.
+    else p.reject(Object.assign(new Error(error?.message ?? 'command rejected'), error?.code ? { code: error.code } : {}));
   }
 
   /** Called by the protocol handler when a `logChunk` arrives. */
