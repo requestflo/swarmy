@@ -291,11 +291,13 @@ export class AgentConnection {
     }, delay);
   }
 
-  send(type: string, payload: unknown): void {
-    if (this.ws?.readyState !== 1) return;
+  /** Send a frame; false when the socket isn't open and the frame was dropped. */
+  send(type: string, payload: unknown): boolean {
+    if (this.ws?.readyState !== 1) return false;
     this.ws.send(
       JSON.stringify({ v: PROTOCOL_VERSION, id: crypto.randomUUID(), ts: Date.now(), type, payload }),
     );
+    return true;
   }
 
   /**
