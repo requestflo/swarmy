@@ -50,6 +50,20 @@ plan. `plans/ROADMAP.md` is the open-work list.
 - BR-105: fixed only where a setting would break the org wall, the vault, the audit log or
   the no-inbound-ports rule, and a decision record says why.
 
+## Simple from the first minute
+
+Every design starts from an empty install. The standing prompt and the work queue are in
+`plans/GOAL.md`. A step is a click, a typed field or a decision; a safety confirmation a
+record requires counts as one and stays.
+
+- BR-106: never stuck: every failure, refusal and empty screen offers a way forward.
+- BR-107: a job takes one step where possible and five at most, from empty (NFR-041).
+- BR-108: an empty screen shows its one action to create the first item.
+- BR-109: what a job needs comes with it, in the same flow.
+- BR-110: swarmy prepares the whole change; the person confirms it in one step.
+- BR-111: AI does the legwork when a model is set up, and is never required.
+- DR-058: storage, backups and logs are on at install; the rest is offered when needed.
+
 ## Principles every feature keeps
 
 - BR-001: your own cloud, on your own hardware, with no cloud-provider lock-in.

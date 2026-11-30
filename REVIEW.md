@@ -27,6 +27,18 @@ commitlint or the type checker already catch.
 - A setting is stored once at its owner, means the same in every surface, and its changes
   are audited (BR-101).
 
+## 2a. Simple from the first minute (BR-106 to BR-111)
+
+- The change is designed from an empty install, and an empty screen it adds has its one
+  action (BR-108).
+- Count the steps of the journey it touches, from empty: at most five, and the description
+  says how many (BR-107, NFR-041). Values swarmy can detect or default are filled in.
+- Every failure or refusal it adds says why in plain words and offers a fix, a retry or the
+  next action, on screen, not in a toast that disappears (BR-106, NFR-042).
+- A job doesn't send the person to turn something on first; it sets it up in the same flow
+  (BR-109).
+- AI is optional: the flow works without a model (BR-111).
+
 ## 3. Safety and the org wall
 
 - Every read and write is scoped to the caller's org; another org's data stays out of

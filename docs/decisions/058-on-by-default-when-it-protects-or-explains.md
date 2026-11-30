@@ -1,6 +1,6 @@
 ---
 id: DR-058
-status: proposed
+status: accepted
 date: 2026-11-30
 decision-makers: founder
 affects: BR-006, BR-106, BR-107, BR-108, BR-109, BR-111, NFR-038, NFR-041
@@ -38,11 +38,16 @@ For AI, in all three options: swarmy uses a model when one is set up, through a 
 
 ## Decision Outcome
 
-Not decided. Recommended: option 1. Protection and explanation are what make the first ten
-minutes feel finished, and a team that doesn't want them turns them off in one step. Option 2
-still leaves a first-time user one surprise behind: they find out about backups after
-something breaks.
+Chosen 30 Nov 2026: option 1, on by default when it protects or explains, because protection
+and explanation are what make the first ten minutes feel finished, and a team that doesn't
+want them turns them off in one step. Option 2 left a first-time user finding out about
+backups only after something broke.
 
-If chosen, this record supersedes nothing. It adds a stated exception to BR-006 for
-protection and explanation, and the install and the Backups and Observability screens change
-to match.
+- At install, swarmy turns on object storage, nightly backups of every volume and database
+  to it, and container logs. Each can be turned off in one step, as BR-006 asks.
+- Every other feature stays off and is offered, in one step, at the moment a job needs it
+  (BR-109).
+- AI runs through a driver (BR-099) when a model is set up; every flow has a rule-based
+  answer without one (BR-111).
+- This adds a stated exception to BR-006 for protection and explanation; it supersedes
+  nothing. The install and the Backups and Observability screens change to match.
