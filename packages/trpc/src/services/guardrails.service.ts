@@ -223,24 +223,41 @@ export async function setStackEnv(
   if (members.length === 0) throw notFound('stack', input.stack);
 
   const node = await resolveManagerNode(ctx);
-  try {
-    for (const svc of members) {
+  // Each service is relabelled with `confirm`, so the controller holds the new
+  // label before the next deploy is admitted (BR-008). A failure part-way still
+  // audits the services already changed (BR-007).
+  const changed: string[] = [];
+  let failure: unknown = null;
+  for (const svc of members) {
+    try {
       await ctx.hub.dispatch(node.id, 'service.updateLabels', {
         service: svc.name,
         add: input.production ? { [ENV_LABEL]: PRODUCTION_ENV } : {},
         removeKeys: input.production ? [] : [ENV_LABEL],
+        confirm: true,
       });
+      changed.push(svc.name);
+    } catch (e) {
+      // E_UNCONFIRMED: Docker took the label, the snapshot didn't follow.
+      if ((e as { code?: unknown } | null)?.code === 'E_UNCONFIRMED') changed.push(svc.name);
+      failure = e;
+      break;
     }
-  } catch (e) {
-    throw mapDispatchError(e);
   }
 
-  await writeAudit(ctx, {
-    action: 'guardrails.stackEnv.set',
-    targetType: 'stack',
-    targetId: input.stack,
-    metadata: { production: input.production, services: members.map((s) => s.name) },
-  });
+  if (changed.length > 0 || failure === null) {
+    await writeAudit(ctx, {
+      action: 'guardrails.stackEnv.set',
+      targetType: 'stack',
+      targetId: input.stack,
+      metadata: {
+        production: input.production,
+        services: changed,
+        ...(failure !== null ? { incomplete: true, notChanged: members.map((s) => s.name).filter((n) => !changed.includes(n)) } : {}),
+      },
+    });
+  }
+  if (failure !== null) throw mapDispatchError(failure);
   return { stack: input.stack, production: input.production, serviceCount: members.length };
 }
 

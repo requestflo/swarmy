@@ -148,17 +148,20 @@ export async function handleCommand(
       return;
     }
     case 'updateServiceLabels': {
-      const { commandId, service, add, removeKeys } = envlp.payload;
+      const { commandId, service, add, removeKeys, confirm } = envlp.payload;
+      let confirmed = false;
       await run(conn, commandId, async () => {
         const serviceId = await docker.updateServiceLabels(service, add, removeKeys);
-        // Send the new labels BEFORE the result, or fail. The controller reads
-        // labels such as `swarmy.env=production` from this snapshot to admit
-        // the next deploy, so a deploy sent right after the result must already
-        // see them, or it gets past the production guardrails (BR-008).
-        await confirmServiceState(docker, conn);
+        if (confirm) {
+          // The controller acts on these labels at once (admission reads
+          // `swarmy.env=production`), so show it them BEFORE the result, or
+          // fail (BR-008).
+          await confirmServiceState(docker, conn);
+          confirmed = true;
+        }
         return { serviceId };
       });
-      pushInventory(docker, conn, { services: false });
+      pushInventory(docker, conn, { services: !confirmed });
       return;
     }
     case 'pullImage': {

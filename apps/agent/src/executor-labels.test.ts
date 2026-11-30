@@ -35,13 +35,13 @@ function manager(over: Partial<Record<string, unknown>> = {}) {
 
 function capture() {
   const sent: Array<{ type: string; payload: Record<string, unknown> }> = [];
-  const conn = { send: (type: string, payload: Record<string, unknown>) => sent.push({ type, payload }) } as unknown as AgentConnection;
+  const conn = { connected: true, send: (type: string, payload: Record<string, unknown>) => sent.push({ type, payload }) } as unknown as AgentConnection;
   return { sent, conn };
 }
 
 const relabel = {
   v: 1, id: CMD, ts: 0, type: 'updateServiceLabels',
-  payload: { commandId: CMD, service: 'site_web', add: { 'swarmy.env': 'production' }, removeKeys: [] },
+  payload: { commandId: CMD, service: 'site_web', add: { 'swarmy.env': 'production' }, removeKeys: [], confirm: true },
 } as unknown as ControllerEnvelope;
 
 const result = (sent: ReturnType<typeof capture>['sent']) =>
@@ -66,20 +66,35 @@ describe('updateServiceLabels', () => {
     const m = manager();
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
+    let relabelled!: () => void;
+    const updated = new Promise<void>((r) => (relabelled = r));
     let first = true;
-    const list = m.docker.listServices.bind(m.docker);
-    (m.docker as unknown as { listServices: () => Promise<unknown> }).listServices = async () => {
+    let staleRead!: () => void;
+    const read = new Promise<void>((r) => (staleRead = r));
+    const d = m.docker as unknown as Record<string, (...a: never[]) => Promise<unknown>>;
+    const list = d.listServices!.bind(d);
+    const update = d.updateServiceLabels!.bind(d);
+    d.listServices = async () => {
       if (!first) return list();
       first = false;
       const stale = await list(); // read before the label update
+      staleRead();
       await gate; // and answered late
       return stale;
     };
+    d.updateServiceLabels = (async (...a: never[]) => {
+      await read;
+      const out = await update(...a);
+      queueMicrotask(relabelled);
+      return out;
+    }) as never;
     const { sent, conn } = capture();
     const tick = sendServiceState(m.docker, conn);
     const command = handleCommand(m.docker, conn, relabel);
-    await Bun.sleep(5);
-    release();
+    await updated;
+    // Answer the stale list late. With the queue the command waits for it;
+    // without, the command would finish first and the stale list land last.
+    setTimeout(release, 30);
     await Promise.all([tick, command]);
 
     const states = sent.filter((x) => x.type === 'serviceState');
@@ -88,16 +103,53 @@ describe('updateServiceLabels', () => {
     expect(sent.slice(0, done).filter((x) => x.type === 'serviceState').at(-1)).toBe(states.at(-1));
   });
 
+  it('merges waiting snapshots: at most one runs and one waits', async () => {
+    const m = manager();
+    let lists = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const d = m.docker as unknown as Record<string, unknown>;
+    d.listServices = async () => {
+      lists += 1;
+      if (lists === 1) await gate;
+      return [];
+    };
+    const { conn } = capture();
+    const firstCall = sendServiceState(m.docker, conn);
+    while (lists === 0) await Promise.resolve(); // the first one is now listing
+    const calls = [firstCall, ...Array.from({ length: 4 }, () => sendServiceState(m.docker, conn))];
+    release();
+    await Promise.all(calls);
+    expect(lists).toBe(2);
+  });
+
+  it('without confirm, answers first and pushes the inventory after (reconcile workers)', async () => {
+    const { sent, conn } = capture();
+    const plain = { ...relabel, payload: { ...(relabel as { payload: object }).payload, confirm: undefined } } as unknown as ControllerEnvelope;
+    await handleCommand(manager().docker, conn, plain);
+    const done = result(sent);
+    expect(sent[done]!.payload.status).toBe('succeeded');
+    expect(sent.slice(0, done).some((x) => x.type === 'serviceState')).toBe(false);
+  });
+
   it('fails when the snapshot cannot be listed, so the controller never acts on old labels', async () => {
     const { sent, conn } = capture();
     await handleCommand(manager({ listServices: async () => { throw new Error('docker busy'); } }).docker, conn, relabel);
     expect(sent[result(sent)]!.payload.status).toBe('failed');
+    expect((sent[result(sent)]!.payload.error as { code: string }).code).toBe('E_UNCONFIRMED');
   });
 
-  it('fails without sending an empty list when the swarm is not active', async () => {
+  it('fails with E_UNCONFIRMED when the node is no longer an active swarm manager', async () => {
     const { sent, conn } = capture();
     await handleCommand(manager({ swarmState: async () => 'pending' }).docker, conn, relabel);
     expect(sent[result(sent)]!.payload.status).toBe('failed');
-    expect(sent.slice(0, result(sent)).some((x) => x.type === 'serviceState')).toBe(false);
+    expect((sent[result(sent)]!.payload.error as { code: string }).code).toBe('E_UNCONFIRMED');
+  });
+
+  it('fails with E_UNCONFIRMED when the controller connection closed', async () => {
+    const { sent, conn } = capture();
+    (conn as unknown as { connected: boolean }).connected = false;
+    await handleCommand(manager().docker, conn, relabel);
+    expect((sent[result(sent)]!.payload.error as { code: string }).code).toBe('E_UNCONFIRMED');
   });
 });

@@ -8,6 +8,7 @@ import {
   GUARDRAIL_DEFAULTS,
   parseGuardrailRules,
   recentDecisions,
+  setStackEnv,
 } from './guardrails.service';
 
 describe('defaultGuardrailRules', () => {
@@ -109,5 +110,50 @@ describe('recentDecisions — the override reason rides along', () => {
     expect(over).toMatchObject({ id: '2', kind: 'overridden', actor: 'Ada', stack: 'web', reason: 'hotfix' });
     expect(blocked).toMatchObject({ id: '1', kind: 'blocked' });
     expect(blocked && 'reason' in blocked).toBe(false);
+  });
+});
+
+describe('setStackEnv (BR-008, BR-007)', () => {
+  const svc = (name: string) => ({
+    id: name, name, image: 'web:1', mode: 'replicated', desiredReplicas: 1, runningReplicas: 1, createdAt: 0, updatedAt: 0,
+    labels: { 'com.docker.stack.namespace': 'shop' },
+  });
+  function rig(fail?: { at: string; code?: string }) {
+    const sent: any[] = [];
+    const audits: any[] = [];
+    const hub = {
+      liveInventory: () => ({ services: [svc('shop_a'), svc('shop_b'), svc('shop_c')], containers: [] }),
+      isOnline: () => true,
+      managerNode: () => 'mgr',
+      dispatch: async (_n: string, cmd: string, payload: any) => {
+        sent.push({ cmd, payload });
+        if (fail && payload.service === fail.at) throw Object.assign(new Error('the change was made, but…'), fail.code ? { code: fail.code } : {});
+        return { serviceId: payload.service };
+      },
+    };
+    const ctx = { hub, activeOrgId: 'org', user: { id: 'u' }, db: { auditLog: { create: async (a: any) => audits.push(a.data) } } } as unknown as OrgContext;
+    return { ctx, sent, audits };
+  }
+
+  it('asks the agent to confirm every label before the result', async () => {
+    const { ctx, sent, audits } = rig();
+    await setStackEnv(ctx, { stack: 'shop', production: true });
+    expect(sent.map((s) => [s.cmd, s.payload.confirm])).toEqual([
+      ['service.updateLabels', true], ['service.updateLabels', true], ['service.updateLabels', true],
+    ]);
+    expect(audits).toHaveLength(1);
+  });
+
+  it('audits the services already relabelled when a later one fails', async () => {
+    const { ctx, audits } = rig({ at: 'shop_b', code: 'E_UNCONFIRMED' });
+    await expect(setStackEnv(ctx, { stack: 'shop', production: true })).rejects.toThrow();
+    const meta = JSON.parse(JSON.stringify(audits[0].metadata));
+    expect(meta).toMatchObject({ production: true, services: ['shop_a', 'shop_b'], incomplete: true, notChanged: ['shop_c'] });
+  });
+
+  it('writes no audit when nothing changed', async () => {
+    const { ctx, audits } = rig({ at: 'shop_a' });
+    await expect(setStackEnv(ctx, { stack: 'shop', production: true })).rejects.toThrow();
+    expect(audits).toHaveLength(0);
   });
 });
