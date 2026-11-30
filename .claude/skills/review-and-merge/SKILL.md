@@ -81,7 +81,8 @@ gh pr merge <n> --squash --subject "<PR title> (#<n>)"
 
   The child's squash merge flattens the merge commit away.
 
-- Leave the merged branch in place; delete branches only when the founder asks.
+- Delete the merged branch (`git push origin --delete <branch>`, and the local copy) once
+  no open PR is based on it (DR-057).
 - Finish with `git switch main && git pull --ff-only`.
 
 ## 7. Report

@@ -148,6 +148,8 @@ How work lands
 
 - DR-056: Claude reviews each pull request against `REVIEW.md` and squash-merges it when
   the gate in the `review-and-merge` skill passes; record status changes wait for the founder.
+- DR-057: Claude runs the repository day to day: branches, CI reruns, its own tool
+  permissions and the next open item; records and anything outside the repo stay with the founder.
 
 ## Which skill to load
 
