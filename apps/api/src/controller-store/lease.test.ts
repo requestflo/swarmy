@@ -224,8 +224,9 @@ describe('the lease TTL setting (DR-041, BR-100)', () => {
 
   it('a holder on the setting fences on silence by its own timings', () => {
     const { timings } = leaseTimings({ [LEASE_TTL_ENV]: '30000' });
-    expect(fenceOnSilence(25_999, 0, 3, timings)).toBe(false);
-    expect(fenceOnSilence(26_000, 0, 3, timings)).toBe(true);
-    expect(fenceOnSilence(26_000, 0, 1, timings)).toBe(false);
+    expect(timings.marginMs).toBe(8_000); // the margin never shrinks below 8 s
+    expect(fenceOnSilence(21_999, 0, 3, timings)).toBe(false);
+    expect(fenceOnSilence(22_000, 0, 3, timings)).toBe(true);
+    expect(fenceOnSilence(22_000, 0, 1, timings)).toBe(false);
   });
 });

@@ -255,7 +255,7 @@ export class ControllerStore {
           hostname: this.id.hostname,
           ttlMs: this.timings.ttlMs,
           epoch: this.epoch,
-        });
+        }, this.renewCallMs());
         const v = renewalVerdict(res, self);
         if (v.kind === 'held') {
           this.confirmed(sentAt, v.lease);
@@ -275,7 +275,7 @@ export class ControllerStore {
             ttlMs: this.timings.ttlMs,
             expect: v.lease,
             minEpoch: this.epoch,
-          });
+          }, this.renewCallMs());
           const w = renewalVerdict(again, self);
           if (w.kind === 'held') {
             this.deps.log(`controller store: lease re-acquired (epoch ${w.lease.epoch}) after it went missing`);
@@ -359,9 +359,16 @@ export class ControllerStore {
 
   // ── plumbing ─────────────────────────────────────────────────────────────
 
-  // A call waits at most a sixth of the lease (8 s at the default 60 s lease, never more),
-  // so a full round across three silent managers still fits inside the fence (QA-022, DR-041).
-  private async call(node: string, op: ControllerServiceOp, timeoutMs = Math.min(8_000, Math.round(this.timings.ttlMs / 6))): Promise<ControllerServiceResult | null> {
+  /**
+   * A renewal call waits at most a sixth of the lease (8 s at the default, never more), so a
+   * round across three silent managers still fits inside the fence on a short lease (QA-022,
+   * DR-041). Acquire, move.clear and the older-agents count keep the full 8 s.
+   */
+  private renewCallMs(): number {
+    return Math.min(8_000, Math.round(this.timings.ttlMs / 6));
+  }
+
+  private async call(node: string, op: ControllerServiceOp, timeoutMs = 8_000): Promise<ControllerServiceResult | null> {
     try {
       const res = await this.deps.dispatch(node, { service: this.id.service, op }, timeoutMs);
       this.consecutiveTimeouts = 0;

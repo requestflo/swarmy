@@ -41,7 +41,7 @@ Quality targets under ISO/IEC 25010:2023 "Reliability". Every number is already 
 
 - Status: Proposed
 - Revision: 2
-- Target: About 70 s after its node dies at the default lease; longer when `SWARMY_CONTROLLER_LEASE_TTL_MS` is raised (DR-041)
+- Target: About the lease length plus 10 s after its node dies: 70 s at the default lease; `SWARMY_CONTROLLER_LEASE_TTL_MS` moves it either way (DR-041)
 - Checked by: Fence-drill test; partition drill unrun
 
 ## NFR-016 · Single-writer fence

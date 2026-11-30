@@ -56,9 +56,9 @@ export const LEASE_TTL_MAX_MS = 600_000;
 
 /**
  * The lease timings for this controller. Only the TTL is set; the renew
- * interval (TTL / 6) and the fence margin (8/60 of the TTL) scale with it, so
- * every TTL keeps the default's shape: six renewals per lease, and the holder
- * gone well before a challenger may take over. A challenger waits out the
+ * interval (TTL / 6) and the fence margin (8/60 of the TTL, never under 8 s)
+ * scale with it, so every TTL keeps six renewals per lease and the holder gone
+ * well before a challenger may take over. A challenger waits out the
  * holder's own announced `ttlMs`, so controllers with different settings stay
  * safe together. A value outside 30 s to 10 min, or not a number, falls back
  * to the default with a warning.
@@ -78,7 +78,9 @@ export function leaseTimings(env: Record<string, string | undefined>): { timings
       ttlMs,
       renewEveryMs: Math.round(ttlMs / 6),
       retryMs: LEASE_RETRY_MS,
-      marginMs: Math.round((ttlMs * LEASE_FENCE_MARGIN_MS) / LEASE_TTL_MS),
+      // Never less than today's 8 s: the margin absorbs the watchdog tick, event-loop stalls
+      // and the exit, which don't shrink with the lease.
+      marginMs: Math.max(LEASE_FENCE_MARGIN_MS, Math.round((ttlMs * LEASE_FENCE_MARGIN_MS) / LEASE_TTL_MS)),
     },
   };
 }

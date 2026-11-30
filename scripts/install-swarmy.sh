@@ -1870,7 +1870,7 @@ deploy_stack() {
   SWARMY_CONTROLLER_PLACEMENT="$placement" \
   SWARMY_CONTROL_STORE_SECRET="$store_secret" \
   SWARMY_CONTROLLER_LEASE="$(docker service inspect "${STACK_NAME}_controller" -f '{{index .Spec.Labels "swarmy.controller.lease"}}' 2>/dev/null || true)" \
-  SWARMY_CONTROLLER_LEASE_TTL_MS="${SWARMY_CONTROLLER_LEASE_TTL_MS:-$(docker service inspect "${STACK_NAME}_controller" -f '{{range .Spec.TaskTemplate.ContainerSpec.Env}}{{println .}}{{end}}' 2>/dev/null | sed -n 's/^SWARMY_CONTROLLER_LEASE_TTL_MS=//p' | head -n 1)}" \
+  SWARMY_CONTROLLER_LEASE_TTL_MS="${SWARMY_CONTROLLER_LEASE_TTL_MS-$(docker service inspect "${STACK_NAME}_controller" -f '{{range .Spec.TaskTemplate.ContainerSpec.Env}}{{println .}}{{end}}' 2>/dev/null | sed -n 's/^SWARMY_CONTROLLER_LEASE_TTL_MS=//p' | head -n 1)}" \
   SWARMY_MESH_DRIVER="$mesh_driver" \
   SWARMY_MESH_MANAGEMENT_URL="${NB_MANAGEMENT_URL:-}" \
   SWARMY_MESH_MODE="$mesh_mode" \
