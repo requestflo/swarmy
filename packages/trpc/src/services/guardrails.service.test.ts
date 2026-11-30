@@ -155,21 +155,27 @@ describe('setStackEnv (BR-008, BR-007)', () => {
     const { ctx, audits } = rig({ at: 'shop_b', code: 'E_UNCONFIRMED' });
     await expect(setStackEnv(ctx, { stack: 'shop', production: true })).rejects.toThrow();
     const meta = JSON.parse(JSON.stringify(audits[0].metadata));
-    expect(meta).toMatchObject({ production: true, services: ['shop_a', 'shop_b'], incomplete: true, notChanged: ['shop_c'] });
+    expect(meta).toMatchObject({ production: true, outcome: 'incomplete', services: ['shop_a', 'shop_b'], notChanged: ['shop_c'] });
   });
 
   it('audits a failed attempt too, and names the outcome when nothing changed', async () => {
     const { ctx, audits } = rig({ at: 'shop_a', message: 'docker said no' });
     await expect(setStackEnv(ctx, { stack: 'shop', production: true })).rejects.toThrow('docker said no');
-    expect(JSON.parse(JSON.stringify(audits[0].metadata))).toMatchObject({ services: [], incomplete: true, unknown: [], notChanged: ['shop_a', 'shop_b', 'shop_c'] });
+    expect(JSON.parse(JSON.stringify(audits[0].metadata))).toMatchObject({ outcome: 'incomplete', services: [], unknown: [], notChanged: ['shop_a', 'shop_b', 'shop_c'] });
   });
 
   it('a timeout counts as unknown, and the error says the stack is only partly marked', async () => {
     const { ctx, audits } = rig({ at: 'shop_b', message: 'command timeout' });
     await expect(setStackEnv(ctx, { stack: 'shop', production: true })).rejects.toThrow(
-      'shop is only partly marked production: done for shop_a; unknown for shop_b; not done for shop_c',
+      'shop is only partly marked production (command timeout): done for shop_a; unknown for shop_b; not done for shop_c',
     );
     expect(JSON.parse(JSON.stringify(audits[0].metadata))).toMatchObject({ services: ['shop_a'], unknown: ['shop_b'], notChanged: ['shop_c'] });
+  });
+
+  it('an offline node was never sent the command, so it counts as not changed', async () => {
+    const { ctx, audits } = rig({ at: 'shop_b', message: 'node mgr is offline' });
+    await expect(setStackEnv(ctx, { stack: 'shop', production: true })).rejects.toThrow('not done for shop_b, shop_c');
+    expect(JSON.parse(JSON.stringify(audits[0].metadata))).toMatchObject({ services: ['shop_a'], unknown: [], notChanged: ['shop_b', 'shop_c'] });
   });
 
   it('with an older agent, waits until the live inventory shows the label', async () => {

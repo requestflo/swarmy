@@ -251,8 +251,9 @@ export async function setStackEnv(
       const message = e instanceof Error ? e.message : String(e);
       // E_UNCONFIRMED: Docker took the label, the snapshot didn't follow.
       // A timeout or a dropped node: the label may or may not have landed.
+      // An offline node was never sent the command: not changed.
       if (code === 'E_UNCONFIRMED') changed.push(svc.name);
-      else if (/timeout|offline/i.test(message)) unknown.push(svc.name);
+      else if (/timeout/i.test(message)) unknown.push(svc.name);
       failure = e;
       break;
     }
@@ -265,17 +266,21 @@ export async function setStackEnv(
     targetId: input.stack,
     metadata: {
       production: input.production,
+      outcome: failure === null ? 'done' : 'incomplete',
       services: changed,
-      ...(failure !== null ? { incomplete: true, unknown, notChanged } : {}),
+      ...(failure !== null ? { unknown, notChanged } : {}),
     },
   });
   if (failure !== null) {
-    if (changed.length === 0 && unknown.length === 0) throw mapDispatchError(failure);
+    // Nothing changed for sure: the dispatch error as it is (a timeout stays a timeout).
+    if (changed.length === 0) throw mapDispatchError(failure);
     const what = input.production ? 'marked production' : 'unmarked';
+    const why = failure instanceof Error ? failure.message : String(failure);
     throw commandRejected(
-      `${input.stack} is only partly ${what}: done for ${changed.join(', ') || 'none'}` +
+      `${input.stack} is only partly ${what} (${why}): done for ${changed.join(', ')}` +
         (unknown.length ? `; unknown for ${unknown.join(', ')}` : '') +
-        `; not done for ${notChanged.join(', ') || 'none'}. Run it again to finish.`,
+        (notChanged.length ? `; not done for ${notChanged.join(', ')}` : '') +
+        '. Run it again to finish.',
     );
   }
   return { stack: input.stack, production: input.production, serviceCount: members.length };
