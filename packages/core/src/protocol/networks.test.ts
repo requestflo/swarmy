@@ -68,4 +68,11 @@ describe('SwarmServiceInfo.taskHealth', () => {
     const r = ServiceStatePayload.parse({ snapshotAt: 0, isManager: true, services: [{ ...base, taskHealth: th }] });
     expect(r.services[0]!.taskHealth).toEqual(th);
   });
+  it('carries when the failures began, and still parses without it (BR-011, DR-059)', () => {
+    const th = { recentFailures: 3, lastErrorAt: 9_000, failingSince: 1_000, starting: false };
+    const r = ServiceStatePayload.parse({ snapshotAt: 0, isManager: true, services: [{ ...base, taskHealth: th }] });
+    expect(r.services[0]!.taskHealth?.failingSince).toBe(1_000);
+    const bad = ServiceStatePayload.safeParse({ snapshotAt: 0, isManager: true, services: [{ ...base, taskHealth: { ...th, failingSince: 'soon' } }] });
+    expect(bad.success).toBe(false);
+  });
 });

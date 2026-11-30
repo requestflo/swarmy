@@ -49,6 +49,7 @@ import { alertsRouter } from './routers/alerts';
 import { incidentsRouter } from './routers/incidents';
 import { statusPagesRouter } from './routers/statusPages';
 import { releasesRouter } from './routers/releases';
+import { diagnosisRouter } from './routers/diagnosis';
 import { registryPolicyRouter } from './routers/registryPolicy';
 import { registryCredentialsRouter } from './routers/registryCredentials';
 import { secretsMgrRouter } from './routers/secretsMgr';
@@ -120,6 +121,7 @@ export const appRouter = router({
   incidents: incidentsRouter,
   statusPages: statusPagesRouter,
   releases: releasesRouter,
+  diagnosis: diagnosisRouter,
   registryPolicy: registryPolicyRouter,
   registryCredentials: registryCredentialsRouter,
   secrets: secretsMgrRouter,

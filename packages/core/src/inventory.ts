@@ -190,6 +190,11 @@ export function statusOf(
 
 /** A swarm task, as far as task-health summarising cares (dockerode-loose). */
 export interface TaskLike {
+  /** When Swarm created the task (ISO). */
+  CreatedAt?: string;
+  /** The copy's slot (replicated services); global services key by node. */
+  Slot?: number;
+  NodeID?: string;
   DesiredState?: string;
   Status?: {
     State?: string;
@@ -201,6 +206,52 @@ export interface TaskLike {
 }
 
 const STARTING_STATES = new Set(['new', 'allocated', 'assigned', 'accepted', 'preparing', 'ready', 'starting']);
+
+/** States of a task that is running, or that ended without failing (stopped by Swarm, or exited 0). */
+const RAN_CLEAN_STATES = new Set(['running', 'shutdown', 'complete']);
+/** A task counts as having run fine only if it stayed up at least this long (a crash-loop blip doesn't). */
+export const HEALTHY_RUN_MS = 60_000;
+
+/**
+ * When the CURRENT run of failures began, per copy (Swarm's task slot, or
+ * node for a global service): the first failed/rejected task after the
+ * newest task in that slot that ran fine (stayed up {@link HEALTHY_RUN_MS}
+ * and did not fail); the earliest such start across failing copies.
+ * Undefined when nothing is failing, or when a failing copy's history
+ * (Swarm keeps about 5 tasks per copy) holds no task that ran fine, because
+ * then the run began before what Swarm remembers and its start is unknown.
+ * Pure. Read by "why is my app down?" to tell a deploy that started the
+ * failures from one made during them (DR-059).
+ */
+export function failureRunStart(tasks: TaskLike[], now: number = Date.now()): number | undefined {
+  const at = (t: TaskLike): number => Date.parse(t.Status?.Timestamp ?? '') || 0;
+  const bySlot = new Map<string, TaskLike[]>();
+  for (const t of tasks) {
+    const key = t.Slot !== undefined ? `slot:${t.Slot}` : t.NodeID ? `node:${t.NodeID}` : 'all';
+    bySlot.set(key, [...(bySlot.get(key) ?? []), t]);
+  }
+  let earliest: number | undefined;
+  for (const slot of bySlot.values()) {
+    let goodAt: number | undefined;
+    for (const t of slot) {
+      const state = t.Status?.State ?? '';
+      const created = Date.parse(t.CreatedAt ?? '') || 0;
+      if (!RAN_CLEAN_STATES.has(state) || !created || !at(t)) continue;
+      // A running copy is fine up to now; a stopped one up to when it stopped.
+      const until = state === 'running' ? now : at(t);
+      if (until - created >= HEALTHY_RUN_MS && (goodAt === undefined || until > goodAt)) goodAt = until;
+    }
+    const failures = slot
+      .filter((t) => (t.Status?.State === 'failed' || t.Status?.State === 'rejected') && at(t) > (goodAt ?? 0))
+      .map(at);
+    if (failures.length === 0) continue;
+    // A failing copy whose run began before Swarm's history: the start is unknown.
+    if (goodAt === undefined) return undefined;
+    const first = Math.min(...failures);
+    if (earliest === undefined || first < earliest) earliest = first;
+  }
+  return earliest;
+}
 
 /**
  * Summarise a service's task history (all tasks incl. shut-down ones, as
@@ -226,10 +277,12 @@ export function summarizeTasks(tasks: TaskLike[], now: number = Date.now()): Tas
       lastErrorAt = at;
     }
   }
+  const failingSince = failureRunStart(tasks, now);
   return {
     recentFailures,
     ...(lastError ? { lastError } : {}),
     ...(lastError && lastErrorAt ? { lastErrorAt } : {}),
+    ...(failingSince ? { failingSince } : {}),
     starting,
   };
 }
