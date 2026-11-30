@@ -59,7 +59,7 @@ Every design and every change is judged against these rules:
 From the 30 Nov 2026 review of the dashboard and the product docs. Steps are counted from a
 fresh install today.
 
-- [ ] **Why is my app down?** Today it never finishes: nothing says why, and logs are off.
+- [x] **Why is my app down?** Today it never finishes: nothing says why, and logs are off.
       Target: the cause at the top of the app in plain words, with one fix button (add
       memory, set the missing variable, or roll back). Needs DR-058 (on by default when it
       protects or explains).

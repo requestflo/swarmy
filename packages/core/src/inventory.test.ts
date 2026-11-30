@@ -5,6 +5,7 @@ import {
   STACK_LABEL,
   statusOf,
   summarizeTasks,
+  failureRunStart,
   TASK_FAILURE_WINDOW_MS,
   UNGROUPED,
 } from './inventory';
@@ -200,6 +201,54 @@ test('summarizeTasks: counts recent failed/rejected tasks and keeps the newest e
   expect(th.lastError).toBe('task: non-zero exit (137)');
   expect(th.lastErrorAt).toBe(NOW - 30_000);
   expect(th.starting).toBe(true);
+  // DR-059: no task here ran fine, so where this run of failures began is unknown.
+  expect(th.failingSince).toBeUndefined();
+});
+
+describe('failureRunStart — when the current run of failures began (DR-059)', () => {
+  const MIN = 60_000;
+  const t = (state: string, createdAgo: number, atAgo: number, slot = 1) => ({
+    Slot: slot,
+    CreatedAt: iso(createdAgo),
+    DesiredState: state === 'running' ? 'running' : 'shutdown',
+    Status: { State: state, Timestamp: iso(atAgo), ContainerStatus: { ContainerID: `c-${slot}-${atAgo}` } },
+  });
+
+  test('nothing failing → undefined', () => {
+    expect(failureRunStart([t('running', 60 * MIN, 59 * MIN)], NOW)).toBeUndefined();
+  });
+
+  test('a long crash loop with a deploy into it: the start is before Swarm’s history, so unknown', () => {
+    const loop = [50, 40, 20, 10, 5].map((m) => t('failed', m * MIN + 5_000, m * MIN));
+    // The deploy 30 min ago shut down a copy that had only been up for seconds.
+    expect(failureRunStart([...loop, t('shutdown', 30 * MIN + 10_000, 30 * MIN)], NOW)).toBeUndefined();
+  });
+
+  test('an old failure it recovered from, then a bad deploy: the run began after the deploy', () => {
+    const tasks = [
+      t('failed', 301 * MIN, 300 * MIN),
+      t('shutdown', 299 * MIN, 30 * MIN), // ran fine for hours, replaced by the deploy
+      t('failed', 30 * MIN, 29 * MIN),
+      t('failed', 21 * MIN, 20 * MIN),
+    ];
+    expect(failureRunStart(tasks, NOW)).toBe(NOW - 29 * MIN);
+  });
+
+  test('a task shut down while still pending never ran, so the start stays unknown', () => {
+    const neverRan = { Slot: 1, CreatedAt: iso(300 * MIN), DesiredState: 'shutdown', Status: { State: 'shutdown', Timestamp: iso(30 * MIN) } };
+    expect(failureRunStart([neverRan, t('failed', 30 * MIN, 29 * MIN)], NOW)).toBeUndefined();
+  });
+
+  test('how long a task must stay up is a named setting (BR-100)', () => {
+    const tasks = [t('shutdown', 31 * MIN, 30 * MIN), t('failed', 30 * MIN, 29 * MIN)];
+    expect(failureRunStart(tasks, NOW)).toBe(NOW - 29 * MIN);
+    expect(failureRunStart(tasks, NOW, 5 * MIN)).toBeUndefined();
+  });
+
+  test('one copy fine, another failing: the failing copy’s run counts', () => {
+    const tasks = [t('running', 100 * MIN, 99 * MIN, 1), t('shutdown', 200 * MIN, 30 * MIN, 2), t('failed', 26 * MIN, 25 * MIN, 2)];
+    expect(failureRunStart(tasks, NOW)).toBe(NOW - 25 * MIN);
+  });
 });
 
 test('summarizeTasks: a pending task with a placement error is not "starting"', () => {

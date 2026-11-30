@@ -1,5 +1,6 @@
 import { applyHealthcheckEdit, type ServiceDetail, type ServiceUsageView, type SpecHealthcheck, type UpdateServiceInput } from '@swarmy/core';
 import type { DemoStore, DomainResolvers } from '../types';
+import { healIfFixed } from './diagnosis-seen';
 import { managedMemberUsage } from './managed-members';
 
 /**
@@ -141,6 +142,8 @@ export function applyDemoSettings(store: DemoStore, sv: ServiceDetail, b: Update
       if (v === undefined) continue;
       k[s] = v ? { cpus: v.cpus, mem: v.memoryBytes } : undefined;
     }
+    // The why-down demo's part runs again once its limit is raised (diagnosis-seen.ts).
+    healIfFixed(sv, k.limits?.mem);
   }
   if (b.restartPolicy) {
     const { condition, maxAttempts, delaySeconds } = b.restartPolicy;
