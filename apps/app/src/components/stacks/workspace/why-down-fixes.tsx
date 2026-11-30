@@ -1,10 +1,10 @@
 import * as React from 'react';
 import { Link } from '@tanstack/react-router';
 import { fixLabel, type AppDiagnosis, type DiagnosisFix } from '@swarmy/core';
-import { Button, Input } from '@swarmy/ui';
-import { variableKind } from './why-down-model';
+import { Button } from '@swarmy/ui';
 import { RollbackConfirm } from '@/components/releases/rollback-confirm';
 import type { WhyDownActions } from './use-why-down';
+import { WhyDownSetVariable } from './why-down-set-variable';
 
 const TOUCH = 'pointer-coarse:min-h-11';
 
@@ -37,10 +37,12 @@ function FixButton({
         release={fix.release}
         label={fix.label}
         trigger={<Button variant={variant} className={TOUCH}>{fixLabel(fix)}</Button>}
+        // Like the other fixes: the card says what started and re-reads this app.
+        onDone={() => actions.putBack(fix.label)}
       />
     );
   }
-  if (fix.kind === 'set-variable') return <SetVariable fix={fix} variant={variant} actions={actions} />;
+  if (fix.kind === 'set-variable') return <WhyDownSetVariable fix={fix} variant={variant} actions={actions} />;
   if (fix.kind === 'open') {
     return (
       <Button asChild variant={variant} className={TOUCH}>
@@ -58,45 +60,5 @@ function FixButton({
     <Button variant={variant} className={TOUCH} disabled={actions.pending} onClick={() => void actions.run(fix)}>
       {fixLabel(fix)}
     </Button>
-  );
-}
-
-/**
- * "Set DATABASE_URL": the one typed field and its button (two steps, BR-107).
- * Masked as soon as the name or the value looks secret (BR-010).
- */
-function SetVariable({
-  fix,
-  variant,
-  actions,
-}: {
-  fix: Extract<DiagnosisFix, { kind: 'set-variable' }>;
-  variant: 'default' | 'outline';
-  actions: WhyDownActions;
-}): React.JSX.Element {
-  const [value, setValue] = React.useState('');
-  const secret = variableKind(fix.key, value) === 'secret';
-  return (
-    <form
-      className="flex min-w-0 flex-1 basis-72 flex-wrap items-center gap-2"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (value) void actions.setVariable(fix, value);
-      }}
-    >
-      <Input
-        aria-label={`Value of ${fix.key}`}
-        autoComplete="off"
-        spellCheck={false}
-        type={secret ? 'password' : 'text'}
-        value={value}
-        placeholder={`Value of ${fix.key}`}
-        onChange={(e) => setValue(e.target.value)}
-        className="h-9 min-w-0 flex-1 basis-48 font-mono text-[12.5px]"
-      />
-      <Button type="submit" variant={variant} className={TOUCH} disabled={!value || actions.pending}>
-        {fixLabel(fix)}
-      </Button>
-    </form>
   );
 }

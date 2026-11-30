@@ -70,9 +70,12 @@ interface PartReads {
 }
 
 /**
- * The agent reads (inspect + last lines) per org and part, kept for
- * `readCacheMs`, so several people looking at one app don't each send them.
- * Keyed by org first: one org never sees another's reads (BR-009).
+ * The agent reads (inspect + last lines) per org, part and spec version,
+ * kept for `readCacheMs`, so several people looking at one app don't each
+ * send them. The spec version is the service's `updatedAt` in the live
+ * inventory, so any change to the service (a fix just applied) misses the
+ * cache and the card never offers the same fix twice. Keyed by org first:
+ * one org never sees another's reads (BR-009).
  */
 const reads = new Map<string, { at: number; value: Promise<PartReads> }>();
 
@@ -81,10 +84,16 @@ export function clearDiagnosisReads(): void {
   reads.clear();
 }
 
-function partReads(ctx: OrgContext, nodeId: string | null, s: InvService, settings: DiagnosisSettings): Promise<PartReads> {
+function partReads(
+  ctx: OrgContext,
+  nodeId: string | null,
+  s: InvService,
+  specVersion: number,
+  settings: DiagnosisSettings,
+): Promise<PartReads> {
   const now = Date.now();
   for (const [k, v] of reads) if (now - v.at >= settings.readCacheMs) reads.delete(k);
-  const key = `${ctx.activeOrgId}:${s.id}`;
+  const key = `${ctx.activeOrgId}:${s.id}:${specVersion}`;
   const hit = reads.get(key);
   if (hit) return hit.value;
   // Both reads are best-effort, so the kept promise never rejects.
@@ -101,9 +110,10 @@ async function readPart(
   nodeId: string | null,
   s: InvService,
   base: DiagnosisPart,
+  specVersion: number,
   settings: DiagnosisSettings,
 ): Promise<DiagnosisPart> {
-  const { spec, logs } = await partReads(ctx, nodeId, s, settings);
+  const { spec, logs } = await partReads(ctx, nodeId, s, specVersion, settings);
   let health: DiagnosisPart['health'] = null;
   try {
     health = healthOf(ctx, s.id);
@@ -146,7 +156,11 @@ export async function diagnoseAppDown(
 
   const node = await resolveManagerNode(ctx).catch(() => null);
   const [parts, releases] = await Promise.all([
-    Promise.all(inv.map((s, i) => (toRead.has(s.id) ? readPart(ctx, node?.id ?? null, s, bases[i]!, settings) : bases[i]!))),
+    Promise.all(
+      inv.map((s, i) =>
+        toRead.has(s.id) ? readPart(ctx, node?.id ?? null, s, bases[i]!, rawById.get(s.id)?.updatedAt ?? 0, settings) : bases[i]!,
+      ),
+    ),
     listReleases(ctx, { stackName: input.stack, limit: settings.releasesRead }).catch(() => []),
   ]);
   return diagnoseApp({ stack: input.stack, parts, releases, now: Date.now(), settings });

@@ -174,10 +174,13 @@ export function brokenParts<P extends Pick<DiagnosisPart, 'status' | 'replicas' 
 }
 
 interface Suspect {
+  /** The newest release (for the Controls line). */
   head: ReleaseView;
-  /** The newest healthy release older than the one live when the failures began. */
+  /** The release that was live when the failures began; null when every release came after. */
+  live: ReleaseView | null;
+  /** The newest healthy release older than `live`. */
   putBack: ReleaseView | null;
-  /** The head went out in the window just before the failures began. */
+  /** `live` went out in the window just before the failures began. Later deploys don't clear it. */
   suspect: boolean;
   /** When the failures began (ms), as far as Swarm remembers. */
   since: number;
@@ -187,9 +190,9 @@ interface Suspect {
  * Which deploy the failures follow, and what to put back (DR-059). `since` is
  * when the current run of failures began (`failureRunStart`: the first
  * failure after the newest task that ran fine). The release live at that
- * moment is the one in question: a deploy made DURING the failures is never
- * the suspect, and the put-back is older than the release live when they
- * began. Without `since` (the start is past Swarm's short task history, or
+ * moment is the one in question, even after more deploys: a deploy made
+ * DURING the failures is never the suspect, and the put-back is older than
+ * the release live when they began. Without `since` (the start is past Swarm's short task history, or
  * an older agent) no deploy is the suspect; put back is only offered beside
  * the other ways forward.
  */
@@ -200,11 +203,12 @@ function releaseSuspect(releases: ReleaseView[], since: number | undefined, now:
   const from = since ?? now;
   const liveIdx = releases.findIndex((r) => Number.isFinite(at(r)) && at(r) <= from);
   // Every release went out after the failures began: none of them is known to have worked.
-  if (liveIdx < 0) return { head, putBack: null, suspect: false, since: from };
+  if (liveIdx < 0) return { head, live: null, putBack: null, suspect: false, since: from };
+  const live = releases[liveIdx]!;
   const putBack = releases.slice(liveIdx + 1).find((r) => r.status === 'healthy' || r.status === 'superseded') ?? null;
   const suspect =
-    since !== undefined && liveIdx === 0 && head.status !== 'rolled-back' && from - at(head) <= s.releaseSuspectMinutes * 60_000;
-  return { head, putBack, suspect, since: from };
+    since !== undefined && live.status !== 'rolled-back' && from - at(live) <= s.releaseSuspectMinutes * 60_000;
+  return { head, live, putBack, suspect, since: from };
 }
 
 // ── the rules ────────────────────────────────────────────────────────────────
@@ -226,6 +230,7 @@ function find(p: DiagnosisPart, rel: Suspect | null, s: DiagnosisSettings): Find
   const err = p.lastError;
   const exit = exitCodeOf(err);
   const suspect = !!rel?.suspect;
+  const began = rel?.live ? ` It began after ${releaseLabel(rel.live)} went out.` : '';
   const base = [
     err ? `task error: ${err}` : 'no task error reported',
     ...(p.recentFailures ? [`${plural(p.recentFailures, 'failed start')} in 10 min`] : []),
@@ -293,7 +298,7 @@ function find(p: DiagnosisPart, rel: Suspect | null, s: DiagnosisSettings): Find
     return {
       rule: 'healthcheck',
       headline: `${p.short}’s health check keeps failing.`,
-      cause: `${cmd ? `The check runs ${quoteWords(cmd, 120)} and ${gotWords}` : `Its health check ${gotWords}`}, so Swarm keeps replacing it.${suspect ? ' It began after the last deploy.' : ''}`,
+      cause: `${cmd ? `The check runs ${quoteWords(cmd, 120)} and ${gotWords}` : `Its health check ${gotWords}`}, so Swarm keeps replacing it.${suspect ? began : ''}`,
       quote: got?.output ?? null,
       fix: null,
       rollbackLeads: suspect,
@@ -309,7 +314,7 @@ function find(p: DiagnosisPart, rel: Suspect | null, s: DiagnosisSettings): Find
     return {
       rule: 'crash',
       headline: `${p.short} keeps stopping with exit code ${exit}.`,
-      cause: `${said ? `The last error it printed: ${quoteWords(said)}.` : 'It printed nothing that says why.'}${suspect ? ' It began after the last deploy.' : ''}`,
+      cause: `${said ? `The last error it printed: ${quoteWords(said)}.` : 'It printed nothing that says why.'}${suspect ? began : ''}`,
       quote: said,
       fix: null,
       rollbackLeads: suspect,
@@ -317,15 +322,15 @@ function find(p: DiagnosisPart, rel: Suspect | null, s: DiagnosisSettings): Find
     };
   }
 
-  if (suspect && rel) {
+  if (suspect && rel?.live) {
     return {
       rule: 'release',
-      headline: `${p.short} started failing right after the last deploy.`,
-      cause: `${releaseLabel(rel.head)} went out ${spanWords(rel.since - Date.parse(rel.head.createdAt))} before it began failing${rel.putBack ? `, and ${releaseLabel(rel.putBack)} ran fine before it` : ''}.`,
+      headline: `${p.short} started failing right after ${releaseLabel(rel.live)} went out.`,
+      cause: `${releaseLabel(rel.live)} went out ${spanWords(rel.since - Date.parse(rel.live.createdAt))} before it began failing${rel.putBack ? `, and ${releaseLabel(rel.putBack)} ran fine before it` : ''}.`,
       quote: errorLine(recent),
       fix: null,
       rollbackLeads: true,
-      evidence: [...base, `rule: release · ${rel.head.id}`],
+      evidence: [...base, `rule: release · ${rel.live.id}`],
     };
   }
 
@@ -487,7 +492,10 @@ export function diagnoseApp(input: DiagnosisInput): AppDiagnosis | null {
 
   const { state, scope } = scopeWords(input.stack, main, input.parts);
   const releaseLine = rel
-    ? [`last deploy ${rel.head.id} (${rel.head.status}) ${spanWords(input.now - Date.parse(rel.head.createdAt))} ago${rel.suspect ? ' · suspect' : ''}`]
+    ? [
+        `last deploy ${rel.head.id} (${rel.head.status}) ${spanWords(input.now - Date.parse(rel.head.createdAt))} ago`,
+        ...(rel.suspect && rel.live ? [`suspect ${rel.live.id}`] : []),
+      ]
     : [];
   return {
     stack: input.stack,

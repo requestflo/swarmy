@@ -14,6 +14,16 @@ export function whyDownTone(d: Pick<AppDiagnosis, 'state'>): Tone {
   return d.state === 'down' ? 'bad' : 'warn';
 }
 
+/** The value field is masked unless the person chose to show it, whatever the value looks like (BR-010). */
+export function valueFieldType(shown: boolean): 'text' | 'password' {
+  return shown ? 'text' : 'password';
+}
+
+/** What the card says once a version is put back. */
+export function putBackWords(label: string): string {
+  return `Putting ${label} back, one copy at a time.`;
+}
+
 /** With no diagnosis while the app needs you: the resilience gap if there is one, else "Needs you". */
 export function whyDownFallback(problems: readonly unknown[] | undefined): 'resilience' | 'needs-you' {
   return problems && problems.length > 0 ? 'resilience' : 'needs-you';

@@ -1,6 +1,27 @@
 import { describe, expect, it } from 'bun:test';
 import type { ReleaseView } from '@swarmy/core';
-import { fixTech, memoryUpdate, tailAtSummary, variableKind, whyDownEyebrow, whyDownFallback, whyDownTone } from './why-down-model';
+import {
+  fixTech,
+  memoryUpdate,
+  putBackWords,
+  tailAtSummary,
+  valueFieldType,
+  variableKind,
+  whyDownEyebrow,
+  whyDownFallback,
+  whyDownTone,
+} from './why-down-model';
+
+describe('the “Set X” field and Put back (BR-010, BR-106)', () => {
+  it('masks the value from the start; only the eye button shows it', () => {
+    expect(valueFieldType(false)).toBe('password');
+    expect(valueFieldType(true)).toBe('text');
+  });
+
+  it('says what Put back started, like the other fixes', () => {
+    expect(putBackWords('v1.9.0')).toBe('Putting v1.9.0 back, one copy at a time.');
+  });
+});
 
 describe('why-down card with no diagnosis (BR-106, never stuck)', () => {
   it('falls back to the resilience gap, else to “Needs you”, never to nothing', () => {

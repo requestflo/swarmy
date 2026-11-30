@@ -104,7 +104,7 @@ describe('diagnoseApp — failing right after a release → put the previous one
   it('leads with the put-back when nothing more specific is known', () => {
     const d = run([down('web', { lastErrorAt: NOW - min(1) })], RECENT)!;
     expect(d.rule).toBe('release');
-    expect(d.headline).toBe('web started failing right after the last deploy.');
+    expect(d.headline).toBe('web started failing right after v2.0.0 went out.');
     expect(d.cause).toBe('v2.0.0 went out 1 minute before it began failing, and v1.9.0 ran fine before it.');
     expect(d.fix.kind).toBe('rollback');
     expect(fixLabel(d.fix)).toBe('Put back v1.9.0');
@@ -114,7 +114,7 @@ describe('diagnoseApp — failing right after a release → put the previous one
   it('leads with the put-back for a crash that began after the deploy', () => {
     const d = run([down('web', { lastError: 'task: non-zero exit (1)', logTail: ['TypeError: cannot read properties of undefined'] })], RECENT)!;
     expect(d.rule).toBe('crash');
-    expect(d.cause).toBe('The last error it printed: “TypeError: cannot read properties of undefined”. It began after the last deploy.');
+    expect(d.cause).toBe('The last error it printed: “TypeError: cannot read properties of undefined”. It began after v2.0.0 went out.');
     expect(d.fix.kind).toBe('rollback');
   });
 
@@ -283,5 +283,25 @@ describe('diagnoseApp — exit 137 on a part with a health check (DR-059)', () =
       down('web', { lastError: 'task: non-zero exit (137)', memoryLimitBytes: 256 * MB, healthcheckTest: check, logTail: ['FATAL ERROR: JavaScript heap out of memory'] }),
     ])!;
     expect(d.rule).toBe('memory');
+  });
+});
+
+describe('diagnoseApp — the deploy live when the failures began stays the suspect (DR-059)', () => {
+  it('r2 at 12:00, failures from 12:05, r3 at 12:10 still failing: blame r2, put back the one before', () => {
+    // In minutes before NOW: r2 went out at 60, the failures began at 55, r3 went out at 50 and fails too.
+    const rel = [release('r3', '2.1.0', 'failed', 50), release('r2', '2.0.0', 'superseded', 60), release('r1', '1.9.0', 'healthy', 600)];
+    const d = run([down('web', { lastError: 'task: non-zero exit (1)', failingSince: NOW - min(55) })], rel)!;
+    expect(d.rule).toBe('crash');
+    expect(d.cause).toBe('It printed nothing that says why. It began after v2.0.0 went out.');
+    expect(d.fix.kind).toBe('rollback');
+    expect(d.fix.kind === 'rollback' ? [d.fix.release.id, d.fix.label] : null).toEqual(['r1', 'v1.9.0']);
+    expect(d.evidence).toContain('suspect r2');
+  });
+
+  it('with no error, the release rule names the live release, not the newest', () => {
+    const rel = [release('r3', '2.1.0', 'failed', 50), release('r2', '2.0.0', 'superseded', 60), release('r1', '1.9.0', 'healthy', 600)];
+    const d = run([down('web', { failingSince: NOW - min(55) })], rel)!;
+    expect(d.headline).toBe('web started failing right after v2.0.0 went out.');
+    expect(d.cause).toBe('v2.0.0 went out 5 minutes before it began failing, and v1.9.0 ran fine before it.');
   });
 });

@@ -186,6 +186,16 @@ describe('diagnoseAppDown — reads only what Docker already knows (BR-106, BR-1
     expect(calls.logTargets.length).toBe(1);
   });
 
+  it('reads fresh once the service changes, so a fix just applied is never offered again', async () => {
+    const web = crashing('shop_web', 'task: non-zero exit (1)');
+    const { ctx, calls } = mockCtx({ services: [web] });
+    await diagnoseAppDown(ctx, { stack: 'shop' });
+    web.updatedAt = 1_000; // a fix updated the service (a new spec version)
+    await diagnoseAppDown(ctx, { stack: 'shop' });
+    expect(calls.dispatched).toEqual(['service.inspect:shop_web', 'service.inspect:shop_web']);
+    expect(calls.logTargets.length).toBe(2);
+  });
+
   it('says what the health check runs from the live spec when no copy is up', async () => {
     const { ctx } = mockCtx({
       // Swarm's own health kill; a plain exit 137 would read as memory.

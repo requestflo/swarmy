@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { DEFAULT_DIAGNOSIS_SETTINGS, memoryWords, type DiagnosisFix } from '@swarmy/core';
 import { useTRPC } from '@/integrations/trpc';
 import { useSetVariable } from './use-set-variable';
-import { memoryUpdate } from './why-down-model';
+import { memoryUpdate, putBackWords } from './why-down-model';
 
 /** The app's diagnosis (`diagnosis.app`), re-read every `pollMs` (DEFAULT_DIAGNOSIS_SETTINGS). */
 export function useAppDiagnosis(stack: string) {
@@ -14,6 +14,8 @@ export function useAppDiagnosis(stack: string) {
 export interface WhyDownActions {
   run: (fix: DiagnosisFix) => Promise<void>;
   setVariable: (fix: Extract<DiagnosisFix, { kind: 'set-variable' }>, value: string) => Promise<void>;
+  /** After `RollbackConfirm` put a version back: the done words, and this app re-read. */
+  putBack: (label: string) => void;
   pending: boolean;
   /** Why the last fix didn't apply, shown on the card (never only a toast; BR-106). */
   error: string | null;
@@ -80,5 +82,7 @@ export function useWhyDownActions(stack: string, causeKey: string): WhyDownActio
       return `${fix.key} is set${kind === 'secret' ? ' as a secret' : ''}; ${fix.part} restarts with it, one copy at a time.`;
     });
 
-  return { run, setVariable, pending: update.isPending || restart.isPending || variable.pending, error, done };
+  const putBack = (label: string): void => settle(putBackWords(label));
+
+  return { run, setVariable, putBack, pending: update.isPending || restart.isPending || variable.pending, error, done };
 }
