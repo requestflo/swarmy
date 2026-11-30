@@ -359,7 +359,9 @@ export class ControllerStore {
 
   // ── plumbing ─────────────────────────────────────────────────────────────
 
-  private async call(node: string, op: ControllerServiceOp, timeoutMs = 8_000): Promise<ControllerServiceResult | null> {
+  // A call waits at most a sixth of the lease (8 s at the default 60 s lease, never more),
+  // so a full round across three silent managers still fits inside the fence (QA-022, DR-041).
+  private async call(node: string, op: ControllerServiceOp, timeoutMs = Math.min(8_000, Math.round(this.timings.ttlMs / 6))): Promise<ControllerServiceResult | null> {
     try {
       const res = await this.deps.dispatch(node, { service: this.id.service, op }, timeoutMs);
       this.consecutiveTimeouts = 0;

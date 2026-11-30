@@ -31,5 +31,11 @@ setting with a default) rules out a fixed number.
   database: the controller reads it before the store opens (DR-005, DR-010).
 - A challenger waits out the holder's own announced TTL, so controllers on different
   settings stay safe together.
+- A setting on the controller service is the one exception to BR-101 (a setting shows the
+  same in the dashboard, swarmy.yaml, REST and Terraform): the lease is read before the
+  database and the API exist. The installer keeps the value across re-runs. Showing it
+  read-only on the controller store screen is a follow-up.
+- Each call to a manager waits at most a sixth of the lease, so a short lease can't bring
+  back the false fences QA-022 fixed.
 - Implemented in `apps/api/src/controller-store/lease.ts` (`leaseTimings`), tested in
   `lease.test.ts`.
