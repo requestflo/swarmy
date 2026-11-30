@@ -56,7 +56,7 @@ import {
   configInspect,
   runOnce,
 } from './handlers/swarmres';
-import { pushInventory, sendServiceState } from './snapshots';
+import { confirmServiceState, pushInventory } from './snapshots';
 import {
   handleTermStart,
   handleTermInput,
@@ -151,14 +151,14 @@ export async function handleCommand(
       const { commandId, service, add, removeKeys } = envlp.payload;
       await run(conn, commandId, async () => {
         const serviceId = await docker.updateServiceLabels(service, add, removeKeys);
-        // Send the new labels BEFORE the result. The controller reads labels
-        // such as `swarmy.env=production` from this snapshot to admit the next
-        // deploy, so a deploy sent right after the result must already see
-        // them, or it gets past the production guardrails (BR-008).
-        await sendServiceState(docker, conn);
+        // Send the new labels BEFORE the result, or fail. The controller reads
+        // labels such as `swarmy.env=production` from this snapshot to admit
+        // the next deploy, so a deploy sent right after the result must already
+        // see them, or it gets past the production guardrails (BR-008).
+        await confirmServiceState(docker, conn);
         return { serviceId };
       });
-      pushInventory(docker, conn);
+      pushInventory(docker, conn, { services: false });
       return;
     }
     case 'pullImage': {
